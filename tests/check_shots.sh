@@ -31,11 +31,11 @@ run themes wait:200 key:$SQUARE wait:20 $(downs 2) $(for t in purple red green o
 wait
 # The categories, each with its end, and Circle back to the tile it was opened from.
 page() { local name=$1; echo "key:$X wait:30 shot:$name.png hold:$DOWN:120 wait:25 shot:$name-end.png key:$O wait:20"; }
-run pages wait:200 key:$SQUARE wait:20 shot:home.png $(downs 3) $(page picture) key:$RIGHT $(page textures) key:$DOWN $(page sound) &
-run pages2 wait:200 key:$SQUARE wait:20 $(downs 4) $(page speed) key:$DOWN $(page saves) key:$RIGHT $(page console) &
-run pages3 wait:200 key:$SQUARE wait:20 $(downs 6) $(page network) key:$RIGHT $(page app) $r2 hold:$DOWN:150 wait:40 shot:controls-end.png &
-run onegame wait:200 key:$SQUARE key:$L1 wait:40 shot:home.png $(downs 3) key:$X wait:40 shot:picture.png key:$R1 wait:40 shot:picture-all.png &
-run pausepages wait:200 key:$X wait:200 key:$PAUSE wait:60 $r2 $(downs 3) key:$DOWN key:$X wait:40 shot:speed.png key:$DOWN key:$RIGHT wait:20 shot:changed.png key:$O wait:40 shot:up.png &
+run pages wait:200 key:$SQUARE wait:20 shot:home.png $(downs 5) $(page picture) key:$RIGHT $(page textures) key:$DOWN $(page sound) &
+run pages2 wait:200 key:$SQUARE wait:20 $(downs 6) $(page speed) key:$DOWN $(page saves) key:$RIGHT $(page console) &
+run pages3 wait:200 key:$SQUARE wait:20 $(downs 8) $(page network) key:$RIGHT $(page app) $r2 hold:$DOWN:150 wait:40 shot:controls-end.png &
+run onegame wait:200 key:$SQUARE key:$L1 wait:40 shot:home.png $(downs 4) key:$X wait:40 shot:picture.png key:$R1 wait:40 shot:picture-all.png &
+run pausepages wait:200 key:$X wait:200 key:$PAUSE wait:60 $r2 $(downs 4) key:$DOWN key:$X wait:40 shot:speed.png key:$DOWN key:$RIGHT wait:20 shot:changed.png key:$O wait:40 shot:up.png &
 # R2 searches, Circle shows all again. L2 looks for an update: the release is the test's.
 echo '{"tag_name": "sxp-9-0", "assets": [{"name": "PS5SXP-sxp-9-0.zip"}]}' > "$work/release.json"
 SX_TEXT=dr run search wait:200 $R2 wait:120 shot:found.png key:$SQUARE wait:40 shot:sheet.png key:$O wait:40 key:$O wait:80 shot:all.png &
@@ -46,6 +46,8 @@ run res12 wait:200 key:$SQUARE wait:20 key:$LEFT wait:30 shot:row.png key:$O wai
 # The intro (the other runs start without it), and skipped with a button.
 SX_INTRO=1 run intro wait:12 $(for ((i = 10; i < 25; i++)); do echo "wait:10 shot:$i.png"; done) &
 SX_INTRO=1 run skip wait:50 key:$X $(for ((i = 10; i < 16; i++)); do echo "wait:8 shot:$i.png"; done) &
+# The shelf with UMDs: chosen, moved along, turned over, and a game started.
+run umd wait:200 key:$SQUARE wait:20 $(downs 3) key:$RIGHT wait:60 shot:sheet.png key:$O wait:80 shot:first.png key:$RIGHT key:$RIGHT wait:90 shot:shelf.png key:$RIGHT wait:12 shot:moving.png wait:60 key:$R3 wait:10 shot:turning.png wait:90 shot:back.png key:$R3 wait:90 key:$X wait:20 shot:starting.png &
 mkdir -p "$homes/empty/ppsspp/games"
 run empty wait:200 shot:empty.png key:$SQUARE wait:60 shot:settings.png &
 SX_W=3840 SX_H=2160 run uhd wait:220 shot:shelf.png key:$SQUARE wait:40 shot:sheet.png &

@@ -130,6 +130,7 @@ def run(root, env_extra=None, timeout=300, expect_rc=0, binary=None):
         'PS5SXP_TEST_API_URL': 'https://localhost:%d/repos/Swordpdf/ps5sxp/releases/latest' % PORT,
         'PS5SXP_TEST_DOWNLOAD_PREFIX': 'https://localhost:%d/Swordpdf/ps5sxp/releases/download/' % PORT,
         'PS5SXP_TEST_ALLOW_HOST': 'localhost',
+        'PS5SXP_TEST_NO_LOGGER': '1',
         'ASAN_OPTIONS': 'detect_leaks=1:abort_on_error=1',
         'UBSAN_OPTIONS': 'halt_on_error=1:print_stacktrace=1',
     })
@@ -199,6 +200,7 @@ MARKER = b'PS5SXP-INSTALLER-LAUNCH-1'
 BLOCK = 176
 MAGIC = 0x49505853
 F_RELAUNCH = 1
+F_LOGGER = 2
 
 
 def patched_binary(name, flags, pid, app_tag='vk-285-111', expect_tag='', binary=None, magic=MAGIC, size=BLOCK):
@@ -411,6 +413,173 @@ def t_launch():
         stuck.wait()
 
 
+
+# ---------------------------------------------------------------- the session logger
+
+INI = """[General]
+FirstRun = False
+LastRemoteISOServer = 192.168.1.44
+CurrentDirectory = /mnt/usb0/Jane
+[Graphics]
+InternalResolution = 4
+[SystemParam]
+NickName = JaneDoe77
+MacAddress = 78:61:f9:c2:f3:ab
+PSPModel = 1
+[Network]
+PrimaryDNSServer = 67.222.156.250
+InfrastructureUsername = janenet
+[Achievements]
+AchievementsUserName = JaneCheevos
+[Recent]
+FileName0 = /data/PS5SXP/games/Secret Game.iso
+[PlayTime]
+ULUS00001 = 123,456
+"""
+
+
+class Logger:
+    """The installer as PS5SXP sends it at its start, and sessions for it to watch."""
+
+    def __init__(self, name, **extra):
+        self.name = name
+        self.root = user(name)
+        self.pc = data(self.root, 'PS5SXP')
+        self.relay = os.path.join(WORK, 'relay')
+        shutil.rmtree(self.relay, ignore_errors=True)
+        os.makedirs(os.path.join(self.pc, 'PSP', 'SYSTEM'), exist_ok=True)
+        with open(os.path.join(self.pc, 'PSP', 'SYSTEM', 'ppsspp.ini'), 'w') as f:
+            f.write(INI)
+        with open(os.path.join(self.pc, 'PSP', 'SYSTEM', 'ULUS10041_ppsspp.ini'), 'w') as f:
+            f.write('[Graphics]\nInternalResolution = 7\n')
+        for old in ('pid.txt', 'boot.log', 'boot.1.log'):
+            if os.path.exists(os.path.join(self.pc, old)):
+                os.remove(os.path.join(self.pc, old))
+        self.env = dict(os.environ, PS5SXP_ROOT=self.root, PS5SXP_TEST_CA_FILE=os.path.join(WORK, 'ca.pem'),
+                        PS5SXP_TEST_ALLOW_HOST='localhost', PS5SXP_TEST_RELAY_URL='https://localhost:%d/v1/logs' % PORT,
+                        ASAN_OPTIONS='detect_leaks=0:abort_on_error=1', UBSAN_OPTIONS='halt_on_error=1', **extra)
+        self.binary = patched_binary(name + '.bin', F_LOGGER, 1, 'sxp-0-1')
+        self.err = os.path.join(WORK, name + '.stderr')
+        self.start()
+
+    def start(self):
+        self.p = subprocess.Popen([self.binary], env=self.env, stderr=open(self.err, 'w'))
+
+    def session(self, *lines):
+        log = os.path.join(self.pc, 'boot.log')
+        if os.path.exists(log):
+            os.replace(log, os.path.join(self.pc, 'boot.1.log'))
+        g = subprocess.Popen(['sleep', '120'])
+        with open(log, 'w') as f:
+            f.write('[main] PS5SXP 0.1\n[boot] build=sxp-0-1\n[boot] pid=%d\n%s' % (g.pid, ''.join(l + '\n' for l in lines)))
+        with open(os.path.join(self.pc, 'pid.txt'), 'w') as f:
+            f.write('%d\n' % g.pid)
+        return g
+
+    def count(self):
+        return len([x for x in os.listdir(self.relay) if x.endswith('.json')]) if os.path.isdir(self.relay) else 0
+
+    def report(self, n, timeout=40):
+        end = time.time() + timeout
+        while self.count() <= n:
+            check(time.time() < end, 'report %d reaches the relay' % n)
+            time.sleep(0.2)
+        time.sleep(0.3)
+        h = {k.lower(): v for k, v in json.load(open(os.path.join(self.relay, '%03d.json' % n))).items()}
+        return h, open(os.path.join(self.relay, '%03d.body' % n), 'rb').read().decode('utf-8', 'replace')
+
+    def log(self):
+        return open(data(self.root, 'PS5SXP-Installer', 'installer.log'), errors='replace').read()
+
+    def stop(self):
+        open(data(self.root, 'PS5SXP-Installer', 'no-log-upload'), 'w').close()
+        try:
+            check(self.p.wait(timeout=20) == 0, 'switched off, it leaves')
+        finally:
+            if self.p.poll() is None:
+                self.p.kill()
+        err = open(self.err).read()
+        check('AddressSanitizer' not in err and 'runtime error' not in err, 'sanitizer clean: ' + err[-2000:])
+
+
+def end(g):
+    g.kill()
+    g.wait()
+
+
+def t_logger():
+    l = Logger('logger')
+    try:
+        # The shelf only: not sent. Then a game, which says how many weren't.
+        time.sleep(1)
+        g = l.session('[main] first frame', '[main] closing (0)')
+        time.sleep(6)
+        end(g)
+        time.sleep(10)
+        check(l.count() == 0 and 'the shelf only' in l.log(), 'the shelf only: not sent')
+        g = l.session('[game] start: ULUS10041 : Grand Theft Auto: Liberty City Stories', 'login JaneCheevos at 192.168.1.44', 'mac 78:61:f9:c2:f3:ab',
+                      '[main] closing (0)')
+        time.sleep(6)
+        end(g)
+        h, body = l.report(0)
+        check(body.startswith('PS5SXP session report\n'), 'the first line')
+        check(h.get('x-ps5sx2-game', '').startswith('ULUS10041 : Grand') and h.get('x-ps5sx2-end') == 'ok' and h.get('x-ps5sx2-build') == 'sxp-0-1', str(h))
+        check('Not sent since the last report: 1 session' in body, 'counts the ones not sent')
+        check('InternalResolution = 4' in body and 'InternalResolution = 7' in body and 'PSPModel = 1' in body, 'the settings')
+        for private in ('JaneDoe77', 'janenet', 'JaneCheevos', '192.168.1.44', '67.222', '78:61', 'Secret Game', 'Jane', 'ULUS00001'):
+            check(private not in body, 'not in the report: ' + private)
+        # A crash on the shelf. The next session has begun before the logger looks: its log is boot.1.log by then.
+        a = l.session('[crash] signal 11, address 0', 'CRASHED-ONE')
+        time.sleep(7)
+        end(a)
+        b = l.session('[game] start: ULUS10509 : Next', 'NEXT-ONE')
+        h, body = l.report(1)
+        check(h.get('x-ps5sx2-end') == 'crash' and 'CRASHED-ONE' in body and 'NEXT-ONE' not in body, "a crash, with its own log")
+        check('Ended: crash - [crash] signal 11' in body, 'what happened')
+        end(b)
+        h, body = l.report(2)
+        check('NEXT-ONE' in body and 'closed from outside' in body, 'the next one, killed')
+        # A second logger leaves at once.
+        second = subprocess.run([l.binary], env=l.env, capture_output=True, timeout=20)
+        check(second.returncode == 0 and 'another copy is already running' in l.log(), 'one logger')
+        nf = os.path.join(l.root, 'notifications.txt')
+        check(not os.path.exists(nf) or 'log' not in open(nf).read(), 'no notifications')
+    finally:
+        l.stop()
+    again = subprocess.run([l.binary], env=l.env, capture_output=True, timeout=20)
+    check(again.returncode == 0 and 'the logger is switched off' in l.log(), 'off: it leaves at once')
+
+
+def t_logger_offline():
+    """The relay is down, or the console shuts down: the report waits."""
+    flag = os.path.join(WORK, 'shutting-down')
+    l = Logger('logger-offline', PS5SXP_TEST_SHUTDOWN_FILE=flag)
+    try:
+        set_state(relay_status=503)
+        g = l.session('[game] start: ULUS10041 : Waits')
+        time.sleep(6)
+        end(g)
+        l.report(0)
+        time.sleep(1)
+        outbox = data(l.root, 'PS5SXP-Installer', 'outbox')
+        check(any(x.endswith('.txt') for x in os.listdir(outbox)), 'kept')
+        set_state()
+        g = l.session('[game] start: ULUS10041 : Second')
+        time.sleep(6)
+        open(flag, 'w').close()
+        end(g)
+        time.sleep(9)
+        check(l.count() == 1, 'nothing is sent while the console shuts down')
+        os.remove(flag)
+        l.report(2)
+        time.sleep(1)
+        check(not any(x.endswith('.txt') for x in os.listdir(outbox)), 'both are sent then')
+    finally:
+        if os.path.exists(flag):
+            os.remove(flag)
+        l.stop()
+
+
 def main():
     global PORT, SERVER
     os.makedirs(WORK, exist_ok=True)
@@ -443,6 +612,8 @@ def main():
             ('bad downloads and GitHub problems change nothing', t_bad),
             ('cut off at any step: undone at the next start', t_crash),
             ('sent by PS5SXP: waits, installs, starts it again', t_launch),
+            ('logger: sends games and crashes, without anything private', t_logger),
+            ('logger: keeps what can\'t be sent', t_logger_offline),
         ]
         only = os.environ.get('ONLY')
         failed = 0

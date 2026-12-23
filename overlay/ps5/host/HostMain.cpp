@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "Common/GPU/GraphicsContext.h"
+#include "Common/GPU/Vulkan/FrameGen/SXFrameGen.h"
 #include "Common/GPU/Vulkan/VulkanContext.h"
 #include "Common/GPU/Vulkan/VulkanGraphicsContext.h"
 #include "Common/Input/InputState.h"
@@ -179,6 +180,10 @@ int main(int argc, char *argv[]) {
 		printf("[host] no surface: %s\n", error.c_str());
 		return 1;
 	}
+	if (getenv("SX_LOSSLESS"))
+		SXFrameGen::SetLosslessDll(getenv("SX_LOSSLESS"));
+	if (getenv("SX_HZ"))
+		SXFrameGen::SetDisplayHz(atof(getenv("SX_HZ")));
 	Native_UpdateScreenScale(g_width, g_height, 1.0f);
 	bool ok = true;
 	RunMainLoop(graphics, new NativeApplication(), [&](GraphicsContext *context) {

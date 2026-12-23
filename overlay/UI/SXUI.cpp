@@ -10,6 +10,7 @@
 #include "Common/Data/Color/RGBAUtil.h"
 #include "Common/File/FileUtil.h"
 #include "Common/GPU/thin3d.h"
+#include "Common/GPU/Vulkan/FrameGen/SXFrameGen.h"
 #include "Common/Render/DrawBuffer.h"
 #include "Common/Render/ManagedTexture.h"
 #include "Common/Render/Text/Font.h"
@@ -35,6 +36,7 @@
 #include "UI/Theme.h"
 
 #if PPSSPP_PLATFORM(PS5)
+#include "ps5/PS5Title.h"
 extern "C" int sceKernelConvertUtcToLocaltime(time_t utc, time_t *local, uint64_t *timezone, uint64_t *dst);
 #endif
 
@@ -202,7 +204,37 @@ void Canvas::Mesh(Draw::Texture *texture, float x, float y, float w, float h, fl
 		dc_.RebindTexture();
 }
 
-void Canvas::PushPlane(const float origin3[3], const float right[3], const float down[3]) {
+void Canvas::Surface(Draw::Texture *texture, int cols, int rows, const std::function<Vertex(int, int)> &at) {
+	dc_.Flush();
+	if (texture) {
+		dc_.Begin();
+		dc_.GetDrawContext()->BindTexture(0, texture);
+	} else {
+		dc_.BeginNoTex();
+	}
+	DrawBuffer *draw = dc_.Draw();
+	std::vector<Vertex> above(cols + 1), below(cols + 1);
+	const auto line = [&](std::vector<Vertex> &to, int row) {
+		for (int i = 0; i <= cols; i++)
+			to[i] = at(i, row);
+	};
+	const auto put = [&](const Vertex &v) { draw->V(X(v.x), S(v.y), S(v.z), v.color, v.u, v.v); };
+	line(above, 0);
+	for (int row = 0; row < rows; row++) {
+		line(below, row + 1);
+		for (int i = 0; i < cols; i++) {
+			put(above[i]); put(above[i + 1]); put(below[i + 1]);
+			put(above[i]); put(below[i + 1]); put(below[i]);
+		}
+		above.swap(below);
+	}
+	dc_.Flush();
+	dc_.Begin();
+	if (texture)
+		dc_.RebindTexture();
+}
+
+void Canvas::PushPlane(const float origin3[3], const float right[3], const float down[3], const float *out) {
 	dc_.Flush();
 	const Lin::Matrix4x4 screen = dc_.Draw()->GetDrawMatrix();
 	// Drawings are in canvas coordinates, so (0, 0) is at (left_, 0). Dividing by w is the perspective.
@@ -214,7 +246,13 @@ void Canvas::PushPlane(const float origin3[3], const float right[3], const float
 	turn.yx = left_ * down[2] / u_ + down[0];
 	turn.yy = down[1];
 	turn.yw = down[2] / u_;
-	turn.zz = 1.0f;
+	if (out) {
+		turn.zx = left_ * out[2] / u_ + out[0];
+		turn.zy = out[1];
+		turn.zw = out[2] / u_;
+	} else {
+		turn.zz = 1.0f;
+	}
 	turn.wx = left_ * origin3[2] + u_ * origin3[0];
 	turn.wy = u_ * origin3[1];
 	turn.ww = origin3[2];
@@ -878,6 +916,9 @@ std::vector<Row> PictureRows() {
 		Toggle("I_NONE", "Stretch to the screen", "The PSP's screen is a little less wide than a TV's. On fills the last few pixels at the sides.", &layout->bDisplayStretch, true),
 		Choice("I_NONE", "Screen filter", "How the picture is fitted to the screen: smooth, or with hard pixels.",
 			&layout->iDisplayFilter, { { SCALE_LINEAR, "Smooth" }, { SCALE_NEAREST, "Sharp pixels" } }),
+		Choice("I_NONE", "Info box", "The box in the top right corner of a game. Load is how busy the PSP's processor (CPU) and the drawing (GFX) are, in percent of a core.",
+			&g_Config.iInfoBox, { { 0, "Off" }, { 1, "FPS" }, { 2, "FPS + load" } }),
+		Toggle("I_NONE", "FPS graph", "A blue graph of the last minute's frame rate in the top right corner. It shows with the info box off too.", &g_Config.bFpsGraph),
 	};
 	for (Row &row : rows)
 		row.icon = ImageID::invalid();
@@ -899,6 +940,31 @@ Row ThemeRow() {
 		g_Config.sThemeName = THEMES[0].name;
 		UpdateTheme();
 	};
+	return row;
+}
+
+Row ShelfRow() {
+	return Choice("I_UMD", "Shelf shows", "Games in their cases, or as UMD discs with their own art. The same for every game.", &g_Config.iShelfItems,
+		{ { 0, "Cases" }, { 1, "UMD discs" } });
+}
+
+// Whether the installer's logger sends each session's report (installer/README.md).
+Row LogsRow() {
+#if PPSSPP_PLATFORM(PS5)
+	const auto wanted = [] { return PS5_LogsWanted(); };
+	const auto set = [](bool on) { PS5_SetLogsWanted(on); };
+#else
+	static bool on = true;
+	const auto wanted = [] { return on; };
+	const auto set = [](bool value) { on = value; };
+#endif
+	Row row;
+	row.icon = ImageID("I_FILE");
+	row.title = "Session logs";
+	row.description = "After a game or a crash, PS5SXP's log and settings go to the developer, to find problems. No names, addresses, saves or list of games.";
+	row.value = [=]() -> std::string { return wanted() ? "Sent" : "Off"; };
+	row.change = [=](int) { set(!wanted()); };
+	row.reset = [=] { set(true); };
 	return row;
 }
 
@@ -943,6 +1009,15 @@ Row UpdateRow() {
 	return row;
 }
 
+static Row FrameGenRow() {
+	Row row = Choice("I_DISPLAY", "Frame generation", "", &g_Config.iFrameGen, { { (int)FrameGenMode::OFF, "Off" }, { (int)FrameGenMode::FSR3, "FSR 3" }, { (int)FrameGenMode::LSFG4, "Lossless 4.0" } });
+	row.describe = []() -> std::string {
+		const std::string status = g_Config.iFrameGen ? SXFrameGen::Status() : "";
+		return "Makes a frame between two of the game's, for smoother motion with a little more delay. 60 fps games need a 120 Hz display." + (status.empty() ? "" : " " + status);
+	};
+	return row;
+}
+
 // The everyday settings and the categories. The rest is on the categories' pages.
 Sheet::Tab SettingsTab(SheetHost *host, bool thisGame, bool inGame) {
 	Sheet::Tab tab{ "Settings", {} };
@@ -950,7 +1025,10 @@ Sheet::Tab SettingsTab(SheetHost *host, bool thisGame, bool inGame) {
 		&g_Config.iInternalResolution, { { 0, "Auto" }, { 1, "1x (PSP)" }, { 2, "2x" }, { 3, "3x" }, { 4, "4x (1080p)" }, { 5, "5x" }, { 6, "6x (1440p+)" }, { 7, "7x" }, { 8, "8x (4K)" }, { 9, "9x" }, { 10, "10x" }, { 11, "11x" }, { 12, "12x (6K)" } }, true));
 	tab.rows.push_back(Choice("I_FAST_FORWARD", "PSP clock", "Runs the PSP's processor faster than the game asks for. Smooths out games that slowed down on a real PSP. Can break others.",
 		&g_Config.iLockedCPUSpeed, { { 0, "Game's own" }, { 222, "222 MHz" }, { 266, "266 MHz" }, { 333, "333 MHz" }, { 444, "444 MHz" }, { 555, "555 MHz" } }));
+	tab.rows.push_back(FrameGenRow());
 	tab.rows.push_back(ThemeRow());
+	if (!inGame)
+		tab.rows.push_back(ShelfRow());
 	for (Row &tile : CategoryTiles(host, thisGame, inGame))
 		tab.rows.push_back(std::move(tile));
 	return tab;

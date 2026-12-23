@@ -47,6 +47,8 @@ static Path g_selected;
 static std::string g_search;
 static bool g_searched = false;  // The keyboard closed with a new text.
 
+struct V3 { float x, y, z; };
+
 class ShelfView : public FullView {
 public:
 	explicit ShelfView(ShelfScreen *screen) : screen_(screen) {}
@@ -107,6 +109,11 @@ private:
 	void DrawBack(Canvas &c, const Case &box);
 	void DrawSpine(Canvas &c, const Case &box);
 	void DrawBox(Canvas &c, const Case &box, float d, bool reflection);
+	void DrawUmd(Canvas &c, const Case &box, float d, bool reflection);
+	// Where a case or a UMD stands.
+	struct Pose { V3 at; float turn, brightness, selected; };
+	Pose PoseOf(float d) const;
+	bool Discs() const { return g_Config.iShelfItems == 1; }
 	void DrawShelf(UIContext &dc);
 	void Animate(float dt);
 	void Move(int by);
@@ -163,7 +170,6 @@ static std::string TitleOf(GameInfo &info, const Path &path) {
 
 // ---- The cases in space: PS5SX2's shelf, its camera, its places, its light and its movements, with a PSP game's case ----
 
-struct V3 { float x, y, z; };
 static V3 operator+(V3 a, V3 b) { return { a.x + b.x, a.y + b.y, a.z + b.z }; }
 static V3 operator-(V3 a, V3 b) { return { a.x - b.x, a.y - b.y, a.z - b.z }; }
 static V3 operator*(V3 a, float k) { return { a.x * k, a.y * k, a.z * k }; }
@@ -293,7 +299,7 @@ void ShelfView::DrawSpine(Canvas &c, const Case &box) {
 	c.Text(box.id, x + CASE_H - 14, 0, 14, RGBA(255, 255, 255, 170), ALIGN_RIGHT);
 }
 
-void ShelfView::DrawBox(Canvas &c, const Case &box, float d, bool reflection) {
+ShelfView::Pose ShelfView::PoseOf(float d) const {
 	const double now = lastDraw_;
 	const float ad = fabsf(d), s = d < 0 ? -1.0f : 1.0f, far = std::max(ad - 1.0f, 0.0f);
 	const float e = Smooth(ad), selected = std::max(0.0f, 1.0f - ad * 2.0f);
@@ -304,8 +310,15 @@ void ShelfView::DrawBox(Canvas &c, const Case &box, float d, bool reflection) {
 		at.z += SmoothStep(0.0f, (float)START_TIME, (float)(now - startedAt_)) * 2.2f;
 	const float turn = Mix(0.10f * wave(0.7), -s * SIDE_TURN, e) + (1.0f - e) * flip_ * flipSide_ * (float)M_PI;
 	const float brightness = Mix(1.0f, 0.74f, e) - 0.05f * std::min(far, 5.0f);
+	return { at, turn, brightness, selected };
+}
+
+void ShelfView::DrawBox(Canvas &c, const Case &box, float d, bool reflection) {
+	const double now = lastDraw_;
+	const auto [at, turn, brightness, selected] = PoseOf(d);
+	const auto wave = [&](double speed) { return sinf((float)fmod(now * speed, 2.0 * M_PI)); };
 	const float ct = cosf(turn), st = sinf(turn);
-	const auto rotate = [&](V3 p) { return V3{ p.x * ct + p.z * st, p.y, -p.x * st + p.z * ct }; };
+	const auto rotate = [&, ct = ct, st = st](V3 p) { return V3{ p.x * ct + p.z * st, p.y, -p.x * st + p.z * ct }; };
 	const V3 eye{ EYE.x + shift_, EYE.y, EYE.z };
 	const float since = (float)(now - movedAt_);
 	const bool sweep = selected > 0.0f && since < 1.2f && !reflection;
@@ -454,6 +467,260 @@ void ShelfView::DrawBox(Canvas &c, const Case &box, float d, bool reflection) {
 	}
 }
 
+// ---- A UMD: its shell, the disc's art in it, and its back with the opening where the disc shows ----
+
+constexpr float UMD_R = 262.0f, UMD_D = 36.0f;  // Half its width, and how thick it is.
+constexpr int UMD_SIDES = 64;
+// How far the edge is from the middle, from the top to the bottom, measured on pictures of them. The other side is the same.
+static const float UMD_EDGE[UMD_SIDES / 2 + 1] = {
+	1.000f, 1.000f, 1.000f, 1.002f, 1.004f, 1.004f, 1.004f, 1.004f, 1.006f, 1.008f, 1.008f, 1.008f, 1.008f, 1.006f, 1.003f, 1.000f, 1.000f,
+	1.006f, 1.019f, 1.045f, 1.082f, 1.133f, 1.190f, 1.212f, 1.186f, 1.144f, 1.105f, 1.075f, 1.046f, 1.026f, 1.013f, 1.004f, 1.000f,
+};
+constexpr float LABEL_R = 0.905f, LABEL_Y = -0.02f, HUB_R = 0.40f;  // The disc's art, as parts of UMD_R.
+
+static float UmdEdge(int i) {
+	i %= UMD_SIDES;
+	return UMD_EDGE[i <= UMD_SIDES / 2 ? i : UMD_SIDES - i];
+}
+
+void ShelfView::DrawUmd(Canvas &c, const Case &box, float d, bool reflection) {
+	auto [at, turn, brightness, selected] = PoseOf(d);
+	at.y += FLOOR + UMD_R * UNIT;
+	const float ct = cosf(turn), st = sinf(turn);
+	const auto rotate = [&, ct = ct, st = st](V3 p) { return V3{ p.x * ct + p.z * st, p.y, -p.x * st + p.z * ct }; };
+	const V3 eye{ EYE.x + shift_, EYE.y, EYE.z }, down{ 0, -1, 0 };
+	const float since = (float)(lastDraw_ - movedAt_);
+	const bool sweep = selected > 0.0f && since < 1.2f && !reflection;
+	const bool back = Dot(rotate({ 0, 0, 1 }), eye - (at + rotate({ 0, 0, 1 }) * (UMD_D * 0.5f * UNIT))) <= 0.0f;
+	const float side = back ? -1.0f : 1.0f;
+	const V3 n = rotate({ 0, 0, side }), right = rotate({ side, 0, 0 }), origin = at + n * (UMD_D * 0.5f * UNIT);
+
+	// Around the middle of the side that's seen, z towards the eye.
+	{
+		const auto mirrored = [&](V3 p, bool point) { return reflection ? V3{ p.x, (point ? 2.0f * FLOOR : 0.0f) - p.y, p.z } : p; };
+		float o[3], r[3], v[3], z[3];
+		Project(mirrored(origin, true), shift_, true, o);
+		Project(mirrored(right * UNIT, false), shift_, false, r);
+		Project(mirrored(down * UNIT, false), shift_, false, v);
+		Project(mirrored(n * UNIT, false), shift_, false, z);
+		c.PushPlane(o, r, v, z);
+	}
+	const auto world = [&](float x, float y) { return origin + right * (x * UNIT) + down * (y * UNIT); };
+	const auto around = [](int i) { return i * 2.0f * (float)M_PI / UMD_SIDES; };
+	const auto outline = [&](int i, float k, float *x, float *y) {
+		*x = sinf(around(i)) * UmdEdge(i) * UMD_R * k * (back ? -1.0f : 1.0f);
+		*y = -cosf(around(i)) * UmdEdge(i) * UMD_R * k;
+	};
+	using Vertex = Canvas::Vertex;
+	const float discMix = box.art && box.art->face[COVER_DISC] ? box.mix[COVER_DISC] : 0.0f;
+	Draw::Texture *picture = discMix > 0.0f ? box.art->face[COVER_DISC] : nullptr;
+	// What stands in for a picture of the disc, and the largest circle in it.
+	Draw::Texture *art = nullptr;
+	float artU = 0.5f, artV = 0.5f, artRU = 0.5f, artRV = 0.5f;
+	if (box.art && box.art->face[COVER_FRONT]) {
+		art = box.art->face[COVER_FRONT];
+		artV = 0.42f;
+		artRV = 0.5f * CASE_W / CASE_H;
+	} else if (box.info->Ready(GameInfoFlags::PIC1) && box.info->pic1.texture) {
+		art = box.info->pic1.texture;
+		artRU = 0.5f * art->Height() / std::max(1, art->Width());
+	} else if (box.info->Ready(GameInfoFlags::ICON) && box.info->icon.texture) {
+		art = box.info->icon.texture;
+		artRU = 0.5f * art->Height() / std::max(1, art->Width());
+	}
+
+	if (reflection) {
+		const float k = brightness * 0.8f;
+		const auto fading = [&](float y, float mix) {
+			const float above = world(0, y).y - FLOOR;
+			return mix * 0.24f * expf(-above * 3.6f);
+		};
+		c.Surface(nullptr, UMD_SIDES, 8, [&](int i, int row) {
+			Vertex v{};
+			outline(i, row / 8.0f, &v.x, &v.y);
+			v.color = Shade(RGBA(190, 194, 206), k, fading(v.y, 1.0f - (back ? 0.0f : discMix)));
+			return v;
+		});
+		if (!back && (picture || art)) {
+			c.Surface(picture ? picture : art, UMD_SIDES, 8, [&](int i, int row) {
+				Vertex v{};
+				if (picture) {
+					outline(i, row / 8.0f, &v.x, &v.y);
+					v.u = 0.5f + v.x / UMD_R * 0.5f;
+					v.v = 0.5f + v.y / UMD_R * 0.5f;
+				} else {
+					const float r = Mix(HUB_R, LABEL_R, row / 8.0f), a = around(i);
+					v.x = sinf(a) * r * UMD_R;
+					v.y = (-cosf(a) * r + LABEL_Y) * UMD_R;
+					v.u = artU + sinf(a) * r / LABEL_R * artRU;
+					v.v = artV - cosf(a) * r / LABEL_R * artRV;
+				}
+				v.color = Shade(WHITE, k, fading(v.y, picture ? discMix : 1.0f));
+				return v;
+			});
+		}
+		c.Pop();
+		return;
+	}
+
+	const V3 l1 = Unit({ -0.45f, 0.55f, 0.70f }), l2 = Unit({ 0.65f, 0.15f, 0.75f }), studio = Unit({ -0.30f, 0.80f, 0.52f });
+	const auto diffuseOf = [&](V3 normal) { return 0.46f + 0.62f * std::max(Dot(normal, l1), 0.0f) + 0.16f * std::max(Dot(normal, l2), 0.0f); };
+
+	// The edge around it. It curves outwards, so what is seen of it is never behind another part of it.
+	const auto edgeNormal = [&](int i) {
+		float x0, y0, x1, y1;
+		outline(i + UMD_SIDES - 1, 1.0f, &x0, &y0);
+		outline(i + 1, 1.0f, &x1, &y1);
+		const float dx = x1 - x0, dy = y1 - y0, length = std::max(0.001f, hypotf(dx, dy)) * (back ? -1.0f : 1.0f);
+		return right * (dy / length) + down * (-dx / length);
+	};
+	c.Surface(nullptr, UMD_SIDES, 4, [&](int i, int row) {
+		Vertex v{};
+		outline(i, 1.0f, &v.x, &v.y);
+		v.z = -UMD_D * row / 4.0f;
+		const V3 normal = edgeNormal(i);
+		const V3 p = world(v.x, v.y) + n * (v.z * UNIT);
+		const float facing = Dot(normal, Unit(eye - p));
+		const float seam = row == 2 ? 0.72f : 1.0f;  // Its two halves meet in the middle.
+		const float gleam = powf(std::max(0.0f, Dot(normal, Unit(l1 + Unit(eye - p)))), 40.0f) * 0.35f;
+		v.color = facing > -0.02f ? Shade(RGBA(206, 210, 220), std::min(1.0f, (diffuseOf(normal) * 0.82f + gleam) * brightness) * seam) : 0;
+		return v;
+	});
+
+	const auto plate = [&](float from, float to, int rows, const std::function<uint32_t(float, float)> &color) {
+		c.Surface(nullptr, UMD_SIDES, rows, [&](int i, int row) {
+			Vertex v{};
+			outline(i, Mix(from, to, (float)row / rows), &v.x, &v.y);
+			v.color = color(v.x / UMD_R, v.y / UMD_R);
+			return v;
+		});
+	};
+	// A ring around the disc's middle, its color by angle and by how far out it is, 0 to 1.
+	const auto ring = [&](float from, float to, int rows, const std::function<uint32_t(float, float)> &color) {
+		c.Surface(nullptr, UMD_SIDES, rows, [&](int i, int row) {
+			Vertex v{};
+			const float t = (float)row / rows, r = Mix(from, to, t);
+			v.x = sinf(around(i)) * r * UMD_R;
+			v.y = (-cosf(around(i)) * r + LABEL_Y) * UMD_R;
+			v.color = color(around(i), t);
+			return v;
+		});
+	};
+	const auto line = [&](float r, uint32_t color) {
+		const uint32_t clear = colorAlpha(color, 0.0f);
+		ring(r - 0.012f, r + 0.012f, 2, [=](float, float t) { return t > 0.3f && t < 0.7f ? color : clear; });
+	};
+
+	if (back) {
+		plate(0.0f, 1.0f, 3, [](float, float y) { return Shade(RGBA(226, 229, 236), 0.97f - 0.05f * y); });
+		line(LABEL_R, RGBA(60, 66, 84, 90));
+		// The opening for the laser: the disc behind it is a mirror with a rainbow in it.
+		const float roll = turn * 3.0f;
+		c.Surface(nullptr, 14, 18, [&](int i, int row) {
+			Vertex v{};
+			const float a = (i / 14.0f - 0.5f) * 2.0f, b = row / 18.0f;
+			const float r = Mix(0.20f, 0.82f, b), half = 0.155f * sqrtf(std::max(0.75f, 1.0f - powf(fabsf(b * 2.0f - 1.0f), 10.0f)));
+			v.x = a * half * UMD_R;
+			v.y = (r + LABEL_Y) * UMD_R;
+			const float hue = r * 7.0f + a * 1.6f + roll;
+			const auto wave = [&](float phase) { return 0.5f + 0.5f * sinf(hue + phase); };
+			const float shine = 0.45f + 0.55f * powf(fabsf(cosf(a * 1.3f + roll * 0.7f)), 3.0f);
+			v.color = RGBA((int)((110 + 100 * wave(0.0f)) * shine), (int)((115 + 95 * wave(2.1f)) * shine), (int)((130 + 110 * wave(4.2f)) * shine));
+			return v;
+		});
+		c.RoundLine(-0.158f * UMD_R, (0.19f + LABEL_Y) * UMD_R, 0.316f * UMD_R, 0.64f * UMD_R, 14, RGBA(70, 76, 94, 150));
+		// The metal in the middle.
+		ring(0.0f, 0.165f, 3, [&](float a, float t) {
+			const int v = (int)(168 + 60 * sinf(a * 2.0f + roll) * t);
+			return RGBA(v, v + 3, v + 10);
+		});
+		line(0.165f, RGBA(60, 66, 84, 170));
+		ring(0.0f, 0.045f, 1, [](float, float) { return RGBA(54, 58, 72); });
+		if (!box.id.empty())
+			c.Text(box.id, 0, -0.52f * UMD_R, 20, RGBA(96, 104, 128), ALIGN_HCENTER);
+	} else {
+		if (discMix < 1.0f) {
+			plate(0.0f, 1.0f, 3, [](float, float y) { return Shade(RGBA(232, 235, 242), 0.98f - 0.05f * y); });
+			const uint32_t base = box.color ? box.color : RGBA(30, 50, 118);
+			ring(HUB_R, LABEL_R, 2, [&](float, float) { return base; });
+			if (art) {
+				c.Surface(art, UMD_SIDES, 6, [&](int i, int row) {
+					const float r = Mix(HUB_R, LABEL_R, row / 6.0f), s = sinf(around(i)), k = cosf(around(i));
+					return Vertex{ s * r * UMD_R, (-k * r + LABEL_Y) * UMD_R, 0, artU + s * r / LABEL_R * artRU, artV - k * r / LABEL_R * artRV, WHITE };
+				});
+			}
+			line(LABEL_R, RGBA(20, 24, 40, 150));
+			line(HUB_R, RGBA(20, 24, 40, 110));
+			c.Text("UMD", 0, (LABEL_Y - 0.03f) * UMD_R, 58, RGBA(104, 124, 190), ALIGN_HCENTER);
+			if (!box.id.empty())
+				c.Text(box.id, 0, (LABEL_Y + 0.15f) * UMD_R, 17, RGBA(120, 128, 154), ALIGN_HCENTER);
+		}
+		if (picture) {
+			const uint32_t color = alphaMul(WHITE, discMix);
+			c.Surface(picture, UMD_SIDES, 6, [&](int i, int row) {
+				Vertex v{};
+				outline(i, row / 6.0f, &v.x, &v.y);
+				// A little inside its edge: the cut around a picture isn't always clean.
+				v.u = 0.5f + v.x / UMD_R * 0.494f;
+				v.v = 0.5f + v.y / UMD_R * 0.494f;
+				v.color = color;
+				return v;
+			});
+		}
+	}
+
+	// The light over it, as on a case.
+	const float keep = std::min(1.0f, diffuseOf(n) * brightness);
+	plate(0.0f, 1.0f, selected > 0.0f ? 12 : 5, [&](float a, float b) {
+		const V3 p = world(a * UMD_R, b * UMD_R), v = Unit(eye - p);
+		const float nv = std::max(Dot(n, v), 0.0f), fresnel = 0.04f + 0.96f * powf(1.0f - nv, 5.0f);
+		// The plastic over the disc is a little domed.
+		const V3 domed = Unit(n + right * (a * 0.16f) + down * (b * 0.16f));
+		const V3 r = domed * (2.0f * Dot(domed, v)) - v;
+		float add = powf(std::max(Dot(domed, Unit(l1 + v)), 0.0f), 90.0f) * 0.40f + (SmoothStep(0.62f, 0.97f, Dot(r, studio)) * 0.26f + 0.02f) * Mix(0.35f, 1.0f, fresnel);
+		if (sweep) {
+			const float band = (a + 1.0f) * 0.4f + (1.0f - b) * 0.225f - (-0.3f + since * 1.6f);
+			add += expf(-band * band * 40.0f) * 0.16f * (1.0f - SmoothStep(0.6f, 1.2f, since));
+		}
+		const float rim = powf(1.0f - nv, 3.0f) * 0.45f * selected;
+		float rgb[3];
+		for (int i = 0; i < 3; i++)
+			rgb[i] = (add + rim * glow_[i] / 255.0f) * brightness;
+		const float most = std::max({ rgb[0], rgb[1], rgb[2] }), alpha = std::clamp(std::max(1.0f - keep, most), 0.004f, 1.0f);
+		const auto part = [&](int i) { return std::clamp((int)(rgb[i] / alpha * 255.0f), 0, 255); };
+		return RGBA(part(0), part(1), part(2), (int)(alpha * 255.0f + 0.5f));
+	});
+	// Its rim, soft on both sides: it also hides the steps of the outline.
+	const auto rim = [&](float inside, float middle, float outside, uint32_t color) {
+		c.Surface(nullptr, UMD_SIDES, 2, [&](int i, int row) {
+			Vertex v{};
+			outline(i, 1.0f + (row == 0 ? inside : row == 1 ? middle : outside) / UMD_R, &v.x, &v.y);
+			v.color = row == 1 ? color : colorAlpha(color, 0.0f);
+			return v;
+		});
+	};
+	rim(-3.0f, -0.5f, 1.5f, Shade(RGBA(244, 246, 252, 200), brightness));
+
+	if (selected > 0.0f && startedAt_ == 0.0) {
+		const float settled = 1.0f - std::clamp(fabsf(position_ - index_) * 2.5f, 0.0f, 1.0f);
+		const float wave = sinf((float)fmod(lastDraw_ * 2.2, 2.0 * M_PI));
+		const float strength = settled * (0.50f + 0.08f * wave) * (1.0f - std::min(1.0f, fabsf(flip_) * 2.0f));
+		if (strength > 0.01f) {
+			const auto part = [&](int k) { return (int)Mix(glow_[k], 255.0f, 0.8f); };
+			const uint32_t color = RGBA(part(0), part(1), part(2));
+			rim(1.0f, 3.0f, 5.0f, alphaMul(color, strength));
+			c.Surface(nullptr, UMD_SIDES, 8, [&](int i, int row) {
+				Vertex v{};
+				const float t = row / 8.0f;
+				outline(i, 1.0f + (2.0f + 30.0f * t) / UMD_R, &v.x, &v.y);
+				v.color = alphaMul(color, strength * 0.55f * std::max(0.0f, expf(-t * 3.0f) - 0.0498f));
+				return v;
+			});
+		}
+	}
+	c.Pop();
+}
+
 void ShelfView::Animate(float dt) {
 	const float h = dt / 4;
 	// The shelf follows the selection on a critically damped spring.
@@ -568,7 +835,7 @@ void ShelfView::DrawShelf(UIContext &dc) {
 		if (!place.box.id.empty())
 			wanted.push_back({ place.box.id, place.box.title });
 	}
-	covers_.Want(dc.GetDrawContext(), wanted);
+	covers_.Want(dc.GetDrawContext(), wanted, Discs());
 	for (Place &place : places)
 		place.box.art = place.box.id.empty() ? nullptr : covers_.Find(place.box.id);
 	std::sort(places.begin(), places.end(), [](const Place &a, const Place &b) { return fabsf(a.distance) > fabsf(b.distance); });
@@ -581,9 +848,9 @@ void ShelfView::DrawShelf(UIContext &dc) {
 	c.Glow(centre, 500, 640, 560, RGBA((int)glow_[0], (int)glow_[1], (int)glow_[2], 105));
 
 	for (const Place &place : places)
-		DrawBox(c, place.box, place.distance, true);
+		Discs() ? DrawUmd(c, place.box, place.distance, true) : DrawBox(c, place.box, place.distance, true);
 	for (const Place &place : places)
-		DrawBox(c, place.box, place.distance, false);
+		Discs() ? DrawUmd(c, place.box, place.distance, false) : DrawBox(c, place.box, place.distance, false);
 
 	DrawWordmark(c, !IntroPlaying());
 	if (!g_search.empty()) {

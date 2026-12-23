@@ -7,7 +7,7 @@ console downloads the pictures itself, for the games on its shelf (overlay/UI/SX
 Metadata.xml is in LaunchBox's daily export, https://gamesdb.launchbox-app.com/Metadata.zip. LaunchBox knows no game IDs, so a disc is matched by its
 title: PPSSPP's disc list says which title an ID has. The PSP's store games aren't in that list, so every LaunchBox title has a line of its own too.
 
-The file:   ULUS10041 f=<front>* b=<back> s=<spine>      an ID; * is a picture from the ID's own region
+The file:   ULUS10041 f=<front>* b=<back> s=<spine> d=<UMD>    an ID; * is a picture from the ID's own region
             ~grand theft auto vice city stories| f=...    a title, as Squash() in SXCovers.cpp writes it
 Copyright (C) 2026 swordpdf. SPDX-License-Identifier: GPL-3.0-or-later
 """
@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLATFORMS = ("Sony PSP", "Sony PSP Minis")
-KIND_TYPES = {"f": ["Box - Front", "Box - Front - Reconstructed"], "b": ["Box - Back", "Box - Back - Reconstructed"], "s": ["Box - Spine"]}
+KIND_TYPES = {"f": ["Box - Front", "Box - Front - Reconstructed"], "b": ["Box - Back", "Box - Back - Reconstructed"], "s": ["Box - Spine"], "d": ["Disc", "Fanart - Disc"]}
 
 NA = ["North America", "United States", "Canada"]
 EU = ["Europe", "United Kingdom", "Australia", "Oceania"]
@@ -134,7 +134,7 @@ def score(images, own, gid, exact):
 
 def line(key, images, exact):
     parts = [key]
-    for kind in "fbs":
+    for kind in "fbsd":
         p = pick(images, kind, exact)
         if p:
             parts.append("%s=%s%s" % (kind, p[0], "*" if p[1] else ""))
@@ -202,8 +202,8 @@ def main():
             f.write(text + "\n")
     if a.audit:
         json.dump({"matched": audit, "missing": missing}, open(a.audit, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-    kinds = {k: sum(1 for t in lines.values() if " %s=" % k in t) for k in "fbs"}
-    print("IDs: %d of %d matched; front/back/spine: %s; titles: %d; %d bytes" % (matched, discs, kinds, len(titles), os.path.getsize(a.out)))
+    kinds = {k: sum(1 for t in lines.values() if " %s=" % k in t) for k in "fbsd"}
+    print("IDs: %d of %d matched; front/back/spine/disc: %s; titles: %d; %d bytes" % (matched, discs, kinds, len(titles), os.path.getsize(a.out)))
 
 
 if __name__ == "__main__":

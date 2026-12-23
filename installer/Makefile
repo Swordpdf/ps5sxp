@@ -13,7 +13,7 @@ MBEDTLS := $(DEPS)/mbedtls-3.6.7
 MINIZ := $(DEPS)/miniz-3.1.1
 
 SRC_COMMON := src/util.c src/paths.c src/log.c src/fsx.c src/net.c src/tls.c src/http.c src/json.c \
-              src/github.c src/zipx.c src/app.c src/install.c src/main.c
+              src/github.c src/zipx.c src/app.c src/install.c src/report.c src/logger.c src/main.c
 MBED_SRC := $(wildcard $(MBEDTLS)/library/*.c)
 
 DEFS := -DMBEDTLS_USER_CONFIG_FILE='"mbedtls_user_config.h"'
@@ -23,6 +23,10 @@ MINIZ_DEFS := -DMINIZ_NO_STDIO -DMINIZ_NO_TIME -DMINIZ_NO_ARCHIVE_WRITING_APIS -
 WARN := -Wall -Wextra -Werror -Wno-unused-parameter
 
 # ---------------- PS5 ----------------
+# The SDK takes the newest LLVM, also one that has no linker.
+ifeq ($(origin LLVM_CONFIG),undefined)
+export LLVM_CONFIG := $(firstword $(foreach v,21 20 19 18,$(if $(wildcard /usr/lib/llvm-$(v)/bin/ld.lld),/usr/lib/llvm-$(v)/bin/llvm-config)))
+endif
 PS5_CC := $(PS5_PAYLOAD_SDK)/bin/prospero-clang
 PS5_AR := $(PS5_PAYLOAD_SDK)/bin/prospero-ar
 PS5_OUT := $(BUILD)/ps5

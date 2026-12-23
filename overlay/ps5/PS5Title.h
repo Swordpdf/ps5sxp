@@ -12,6 +12,12 @@ bool PS5_Elevate();
 // PS5Update.cpp. Sends the installer for an update to the release `expected`. It waits until the title is closed.
 bool PS5_StartInstaller(const std::string &tag, const std::string &expected, std::string *error);
 
+// The logger: the installer's ELF again, which stays running and sends this session's log when the title has closed. Does
+// nothing when it's switched off or one runs already. The switch is a file the logger looks at too.
+void PS5_StartLogger();
+bool PS5_LogsWanted();
+void PS5_SetLogsWanted(bool wanted);
+
 // PS5Crash.cpp. A fault nothing handles is written to the log, then the title closes.
 void PS5_InstallCrashLog();
 

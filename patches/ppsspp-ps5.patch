@@ -71,10 +71,24 @@ index 773b7c9..ed4f465 100644
  		"${CMAKE_SOURCE_DIR}/ppsspp.desktop.in"
  		"${CMAKE_BINARY_DIR}/ppsspp.desktop"
 diff --git a/Common/CMakeLists.txt b/Common/CMakeLists.txt
-index e80b97c..c023021 100644
+index e80b97c..43a1ab7 100644
 --- a/Common/CMakeLists.txt
 +++ b/Common/CMakeLists.txt
-@@ -374,9 +374,11 @@ add_library(Common STATIC
+@@ -225,6 +225,13 @@ add_library(Common STATIC
+ 	GPU/Vulkan/VulkanQueueRunner.h
+ 	GPU/Vulkan/VulkanFrameData.cpp
+ 	GPU/Vulkan/VulkanFrameData.h
++	GPU/Vulkan/FrameGen/LsfgEngine.cpp
++	GPU/Vulkan/FrameGen/LsfgShaders.cpp
++	GPU/Vulkan/FrameGen/LsfgShaders.h
++	GPU/Vulkan/FrameGen/SXFrameGen.cpp
++	GPU/Vulkan/FrameGen/SXFrameGen.h
++	GPU/Vulkan/FrameGen/ps5_framegen.cpp
++	GPU/Vulkan/FrameGen/ps5_framegen.h
+ 	GPU/Vulkan/VulkanPresentation.h
+ 	GPU/Vulkan/VulkanGraphicsContext.cpp
+ 	GPU/Vulkan/VulkanGraphicsContext.h
+@@ -374,9 +381,11 @@ add_library(Common STATIC
  	MemArenaPosix.cpp
  	MemArenaWin32.cpp
  	MemArenaHorizon.cpp
@@ -86,7 +100,7 @@ index e80b97c..c023021 100644
  	MemoryUtil.h
  	MsgHandler.h
  	OSVersion.cpp
-@@ -420,6 +422,12 @@ if(SDL_LIB_TARGET AND TARGET SDL3::Headers)
+@@ -420,6 +429,12 @@ if(SDL_LIB_TARGET AND TARGET SDL3::Headers)
  	target_link_libraries(Common SDL3::Headers)
  endif()
  
@@ -157,10 +171,18 @@ index 880b85c..3f79248 100644
  		char program_path[4096]{};
  		uint32_t program_path_size = sizeof(program_path) - 1;
 diff --git a/Common/GPU/Vulkan/VulkanContext.cpp b/Common/GPU/Vulkan/VulkanContext.cpp
-index 4aa15e5..1ec6491 100644
+index 4aa15e5..4f66fe9 100644
 --- a/Common/GPU/Vulkan/VulkanContext.cpp
 +++ b/Common/GPU/Vulkan/VulkanContext.cpp
-@@ -173,6 +173,9 @@ VkResult VulkanContext::CreateInstance(const CreateInfo &info) {
+@@ -13,6 +13,7 @@
+ #include "Common/GPU/Shader.h"
+ #include "Common/GPU/MiscTypes.h"
+ #include "Common/GPU/Vulkan/VulkanContext.h"
++#include "Common/GPU/Vulkan/FrameGen/SXFrameGen.h"
+ #include "Common/GPU/Vulkan/VulkanDebug.h"
+ #include "Common/GPU/Vulkan/FixedSPIRVCache.h"
+ #include "Common/StringUtils.h"
+@@ -173,6 +174,9 @@ VkResult VulkanContext::CreateInstance(const CreateInfo &info) {
  		instance_extensions_enabled_.push_back(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
  	}
  #endif
@@ -170,7 +192,17 @@ index 4aa15e5..1ec6491 100644
  #if defined(VK_USE_PLATFORM_DISPLAY_KHR)
  	if (IsInstanceExtensionAvailable(VK_KHR_DISPLAY_EXTENSION_NAME)) {
  		instance_extensions_enabled_.push_back(VK_KHR_DISPLAY_EXTENSION_NAME);
-@@ -1103,6 +1106,74 @@ VkResult VulkanContext::InitSurface(WindowSystem winsys, void *data1, void *data
+@@ -864,6 +868,9 @@ VkResult VulkanContext::CreateDevice(int physical_device, const std::vector<cons
+ 	deviceFeatures_.enabled.standard.shaderClipDistance = deviceFeatures_.available.standard.shaderClipDistance;
+ 	deviceFeatures_.enabled.standard.shaderCullDistance = deviceFeatures_.available.standard.shaderCullDistance;
+ 	deviceFeatures_.enabled.standard.sampleRateShading = deviceFeatures_.available.standard.sampleRateShading;
++	// For frame generation.
++	deviceFeatures_.enabled.standard.shaderStorageImageExtendedFormats = deviceFeatures_.available.standard.shaderStorageImageExtendedFormats;
++	deviceFeatures_.enabled.standard.shaderStorageImageWriteWithoutFormat = deviceFeatures_.available.standard.shaderStorageImageWriteWithoutFormat;
+ 
+ 	// A host application (e.g. a libretro frontend) may require some additional features to be enabled.
+ 	if (extraRequiredFeatures) {
+@@ -1103,6 +1110,77 @@ VkResult VulkanContext::InitSurface(WindowSystem winsys, void *data1, void *data
  	return ReinitSurface();
  }
  
@@ -179,8 +211,10 @@ index 4aa15e5..1ec6491 100644
 +int g_ps5DisplayWidth = 1920;
 +int g_ps5DisplayHeight = 1080;
 +int g_ps5DisplayMilliHz = 59940;
++// What to look for, as near as the display has it.
++int g_ps5WantedMilliHz = 60000;
 +
-+// The driver offers what the connected display takes. The largest mode, and of those the one nearest 60 Hz.
++// The driver offers what the connected display takes. The largest mode, and of those the one nearest the wanted rate.
 +static VkResult CreatePS5Surface(VkInstance instance, VkPhysicalDevice device, VkSurfaceKHR *surface) {
 +	uint32_t count = 0;
 +	vkGetPhysicalDeviceDisplayPropertiesKHR(device, &count, nullptr);
@@ -200,8 +234,8 @@ index 4aa15e5..1ec6491 100644
 +		modes.resize(count);
 +		for (const VkDisplayModePropertiesKHR &m : modes) {
 +			INFO_LOG(Log::G3D, "Display mode: %dx%d, %d mHz", m.parameters.visibleRegion.width, m.parameters.visibleRegion.height, m.parameters.refreshRate);
-+			const int off = abs((int)m.parameters.refreshRate - 60000);
-+			const int bestOff = abs((int)best.parameters.refreshRate - 60000);
++			const int off = abs((int)m.parameters.refreshRate - g_ps5WantedMilliHz);
++			const int bestOff = abs((int)best.parameters.refreshRate - g_ps5WantedMilliHz);
 +			if (!display || area(m) > area(best) || (area(m) == area(best) && off < bestOff)) {
 +				display = d.display;
 +				best = m;
@@ -234,6 +268,7 @@ index 4aa15e5..1ec6491 100644
 +			g_ps5DisplayWidth = best.parameters.visibleRegion.width;
 +			g_ps5DisplayHeight = best.parameters.visibleRegion.height;
 +			g_ps5DisplayMilliHz = best.parameters.refreshRate;
++			SXFrameGen::SetDisplayHz(g_ps5DisplayMilliHz / 1000.0);
 +		}
 +		return res;
 +	}
@@ -245,7 +280,7 @@ index 4aa15e5..1ec6491 100644
  VkResult VulkanContext::CreateSurface(WindowSystem winsys, void *data1, void *data2, VkSurfaceKHR *surface) {
  	VkResult retval = VK_SUCCESS;
  
-@@ -1173,7 +1244,16 @@ VkResult VulkanContext::CreateSurface(WindowSystem winsys, void *data1, void *da
+@@ -1173,7 +1251,16 @@ VkResult VulkanContext::CreateSurface(WindowSystem winsys, void *data1, void *da
  		break;
  	}
  #endif
@@ -263,6 +298,128 @@ index 4aa15e5..1ec6491 100644
  	case WINDOWSYSTEM_DISPLAY:
  	{
  		VkDisplaySurfaceCreateInfoKHR display{ VK_STRUCTURE_TYPE_DISPLAY_SURFACE_CREATE_INFO_KHR };
+@@ -1623,6 +1710,10 @@ bool VulkanContext::InitSwapchain(VkPresentModeKHR desiredPresentMode) {
+ 	// own only 1 image at a time, besides the images being displayed and
+ 	// queued for display):
+ 	uint32_t desiredNumberOfSwapChainImages = surfCapabilities_.minImageCount + 1;
++#if PPSSPP_PLATFORM(PS5) || defined(PS5SXP_HOST)
++	// Frame generation has more of them at a time.
++	desiredNumberOfSwapChainImages += 2;
++#endif
+ 	if ((surfCapabilities_.maxImageCount > 0) &&
+ 		(desiredNumberOfSwapChainImages > surfCapabilities_.maxImageCount)) {
+ 		// Application must settle for fewer images than desired:
+@@ -1728,6 +1819,10 @@ bool VulkanContext::InitSwapchain(VkPresentModeKHR desiredPresentMode) {
+ 		swap_chain_info.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+ 	}
+ 
++	if (surfCapabilities_.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) {
++		swap_chain_info.imageUsage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++	}
++
+ 	swap_chain_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+ 	swap_chain_info.queueFamilyIndexCount = 0;
+ 	swap_chain_info.pQueueFamilyIndices = NULL;
+diff --git a/Common/GPU/Vulkan/VulkanFrameData.cpp b/Common/GPU/Vulkan/VulkanFrameData.cpp
+index f92b431..ad12d27 100644
+--- a/Common/GPU/Vulkan/VulkanFrameData.cpp
++++ b/Common/GPU/Vulkan/VulkanFrameData.cpp
+@@ -132,7 +132,11 @@ VkResult FrameData::QueuePresent(VulkanContext *vulkan, FrameDataShared &shared)
+ 	present.swapchainCount = 1;
+ 	present.pSwapchains = &swapchain;
+ 	present.pImageIndices = &curSwapchainImage;
+-	present.pWaitSemaphores = &shared.swapchainImages_[curSwapchainImage].renderingCompleteSemaphore;
++	std::vector<VkImage> images;
++	for (const SwapchainImageData &image : shared.swapchainImages_)
++		images.push_back(image.image);
++	const VkSemaphore wait = SXFrameGen::BeforePresent(vulkan, images, curSwapchainImage, shared.swapchainImages_[curSwapchainImage].renderingCompleteSemaphore, frameGen);
++	present.pWaitSemaphores = &wait;
+ 	present.waitSemaphoreCount = 1;
+ 
+ 	// Can't move these into the if.
+diff --git a/Common/GPU/Vulkan/VulkanFrameData.h b/Common/GPU/Vulkan/VulkanFrameData.h
+index 6238786..a0f0213 100644
+--- a/Common/GPU/Vulkan/VulkanFrameData.h
++++ b/Common/GPU/Vulkan/VulkanFrameData.h
+@@ -7,6 +7,7 @@
+ #include <condition_variable>
+ 
+ #include "Common/GPU/Vulkan/VulkanContext.h"
++#include "Common/GPU/Vulkan/FrameGen/SXFrameGen.h"
+ #include "Common/Data/Collections/Hashmaps.h"
+ 
+ #if PPSSPP_PLATFORM(IOS)
+@@ -156,6 +157,8 @@ struct FrameData {
+ 	// Also used for indexing into the frame timing history buffer.
+ 	uint64_t frameId = 0;
+ 
++	FrameGenMark frameGen;
++
+ 	// Profiling.
+ 	QueueProfileContext profile{};
+ 
+diff --git a/Common/GPU/Vulkan/VulkanGraphicsContext.cpp b/Common/GPU/Vulkan/VulkanGraphicsContext.cpp
+index 1d2d33c..ff34736 100644
+--- a/Common/GPU/Vulkan/VulkanGraphicsContext.cpp
++++ b/Common/GPU/Vulkan/VulkanGraphicsContext.cpp
+@@ -63,6 +63,7 @@
+ #include "Common/GPU/thin3d_create.h"
+ #include "Common/GPU/Vulkan/VulkanRenderManager.h"
+ #include "Common/GPU/Vulkan/VulkanGraphicsContext.h"
++#include "Common/GPU/Vulkan/FrameGen/SXFrameGen.h"
+ #include "Common/Data/Text/Parsers.h"
+ #include "Common/StringUtils.h"
+ #include "Common/TimeUtil.h"
+@@ -352,7 +353,36 @@ void VulkanGraphicsContext::Resize() {
+ 	draw_->HandleEvent(Draw::Event::GOT_BACKBUFFER, vulkan_->GetBackbufferWidth(), vulkan_->GetBackbufferHeight());
+ }
+ 
++#if PPSSPP_PLATFORM(PS5)
++extern int g_ps5WantedMilliHz, g_ps5DisplayMilliHz;
++#endif
++
++// Frame generation needs the images shown in order, and a display that has room for them.
++void VulkanGraphicsContext::FrameGenChanged() {
++	frameGen_ = SXFrameGen::Wanted();
++#if PPSSPP_PLATFORM(PS5)
++	g_ps5WantedMilliHz = frameGen_ ? 120000 : 60000;
++	draw_->HandleEvent(Draw::Event::LOST_BACKBUFFER, vulkan_->GetBackbufferWidth(), vulkan_->GetBackbufferHeight());
++	vulkan_->WaitUntilQueueIdle();
++	vulkan_->DestroySwapchain();
++	const VkResult res = vulkan_->ReinitSurface();
++	if (res != VK_SUCCESS)
++		ERROR_LOG(Log::G3D, "The display didn't open again: %s", VulkanResultToString(res));
++	swapchainRetryTime_ = vulkan_->InitSwapchain(ConfigPresentModeToVulkan(draw_)) ? 0.0 : time_now_d() + 0.5;
++	draw_->HandleEvent(Draw::Event::GOT_BACKBUFFER, vulkan_->GetBackbufferWidth(), vulkan_->GetBackbufferHeight());
++#else
++	Resize();
++#endif
++}
++
+ void VulkanGraphicsContext::Poll() {
++	// Only a running game's own setting counts. The shelf keeps the display as it is, and so do a game's settings there.
++	if (PSP_IsInited())
++		SXFrameGen::SetWanted(g_Config.iFrameGen != 0);
++	if (vulkan_->IsSwapchainInited() && frameGen_ != SXFrameGen::Wanted()) {
++		FrameGenChanged();
++		return;
++	}
+ 	// Check for existing swapchain to avoid issues during shutdown.
+ 	if (vulkan_->IsSwapchainInited() && renderManager_->NeedsSwapchainRecreate()) {
+ 		Resize();
+diff --git a/Common/GPU/Vulkan/VulkanGraphicsContext.h b/Common/GPU/Vulkan/VulkanGraphicsContext.h
+index 24c851a..b9e2fea 100644
+--- a/Common/GPU/Vulkan/VulkanGraphicsContext.h
++++ b/Common/GPU/Vulkan/VulkanGraphicsContext.h
+@@ -53,6 +53,8 @@ class VulkanGraphicsContext : public GraphicsContext {
+ 	VulkanContext *vulkan_ = nullptr;
+ 	VulkanRenderManager *renderManager_ = nullptr;
+ 	bool windowRestored_ = false;
++	void FrameGenChanged();
++	bool frameGen_ = false;  // what the swapchain was made for
+ 	// Set when recreating the swapchain failed, to when to try again.
+ 	double swapchainRetryTime_ = 0.0;
+ 	int offscreenWidth_ = 0;
 diff --git a/Common/GPU/Vulkan/VulkanLoader.cpp b/Common/GPU/Vulkan/VulkanLoader.cpp
 index 3d89a3c..b74aad2 100644
 --- a/Common/GPU/Vulkan/VulkanLoader.cpp
@@ -329,6 +486,26 @@ index 3d89a3c..b74aad2 100644
  	LOAD_INSTANCE_FUNC(instance, vkDestroyInstance);
  	LOAD_INSTANCE_FUNC(instance, vkEnumeratePhysicalDevices);
  	LOAD_INSTANCE_FUNC(instance, vkGetPhysicalDeviceFeatures);
+diff --git a/Common/GPU/Vulkan/VulkanRenderManager.cpp b/Common/GPU/Vulkan/VulkanRenderManager.cpp
+index 7a6719e..4c0e8bc 100644
+--- a/Common/GPU/Vulkan/VulkanRenderManager.cpp
++++ b/Common/GPU/Vulkan/VulkanRenderManager.cpp
+@@ -573,6 +573,7 @@ void VulkanRenderManager::StopThreads(bool cancelPendingCompiles) {
+ void VulkanRenderManager::DestroyBackbuffers() {
+ 	StopThreads();
+ 	vulkan_->WaitUntilQueueIdle();
++	SXFrameGen::Shutdown(vulkan_);
+ 
+ 	for (auto &image : frameDataShared_.swapchainImages_) {
+ 		vulkan_->Delete().QueueDeleteImageView(image.view);
+@@ -1969,6 +1970,7 @@ void VulkanRenderManager::Present() {
+ 		presentation->BeginPresent();
+ 	}
+ 
++	frameData_[curFrame].frameGen = SXFrameGen::TakeMark();
+ 	VKRRenderThreadTask *task = new VKRRenderThreadTask(VKRRunType::PRESENT);
+ 	task->frame = curFrame;
+ 	if (useRenderThread_) {
 diff --git a/Common/MemArena.h b/Common/MemArena.h
 index 7b38410..9af678a 100644
 --- a/Common/MemArena.h
@@ -370,6 +547,42 @@ index f97979c..50844c6 100644
  #include <cstring>
  #include <cstdlib>
  
+diff --git a/Common/Net/Resolve.cpp b/Common/Net/Resolve.cpp
+index 9e71480..b5629ff 100644
+--- a/Common/Net/Resolve.cpp
++++ b/Common/Net/Resolve.cpp
+@@ -34,6 +34,10 @@
+ extern JavaVM *gJvm;
+ #endif
+ 
++#if PPSSPP_PLATFORM(PS5)
++bool PS5_ResolveHost(const char *host, char *address, size_t size);  // ps5/PS5System.cpp
++#endif
++
+ namespace net {
+ 
+ static bool g_wsaInitialized;
+@@ -256,7 +260,20 @@ bool DNSResolve(const std::string &host, const std::string &service, addrinfo **
+ 	const char *servicep = service.empty() ? nullptr : service.c_str();
+ 
+ 	*res = nullptr;
++#if PPSSPP_PLATFORM(PS5)
++	// The console's resolver, IPv4 only. The SDK's getaddrinfo() fails for every name when AI_ADDRCONFIG can't list the
++	// network interfaces, so it only gets the address.
++	char address[INET_ADDRSTRLEN];
++	if (type == DNSType::IPV6 || !PS5_ResolveHost(host.c_str(), address, sizeof(address))) {
++		error = "Host not found";
++		return false;
++	}
++	hints.ai_flags = AI_NUMERICHOST;
++	hints.ai_family = AF_INET;
++	int result = getaddrinfo(address, servicep, &hints, res);
++#else
+ 	int result = getaddrinfo(host.c_str(), servicep, &hints, res);
++#endif
+ 	if (result == EAI_AGAIN) {
+ 		// Temporary failure.  Since this already blocks, let's just try once more.
+ 		sleep_ms(1, "dns-resolve-poll");
 diff --git a/Common/Render/Text/draw_text.cpp b/Common/Render/Text/draw_text.cpp
 index 64f0dfb..2769db4 100644
 --- a/Common/Render/Text/draw_text.cpp
@@ -489,7 +702,7 @@ index 6d53b15..0d02fd4 100644
  protected:
  	virtual std::string ValueText(bool *shadow) const = 0;
 diff --git a/Core/Config.cpp b/Core/Config.cpp
-index 39bb5fd..b000127 100644
+index 39bb5fd..d4514fd 100644
 --- a/Core/Config.cpp
 +++ b/Core/Config.cpp
 @@ -369,7 +369,7 @@ static constexpr ConfigSetting generalSettings[] = {
@@ -510,7 +723,15 @@ index 39bb5fd..b000127 100644
  		.Label(I18NCat::SYSTEM, "UI background animation").Choices(backgroundAnimationNames),
  	ConfigSetting("TransparentBackground", SETTING(g_Config, bTransparentBackground), true, CfgFlag::DEFAULT)
  		.Label(I18NCat::SYSTEM, "Transparent UI background"),
-@@ -811,10 +811,10 @@ struct ConfigTranslator {
+@@ -603,6 +603,7 @@ static constexpr ConfigSetting cpuSettings[] = {
+ 	ConfigSetting("HideSlowWarnings", SETTING(g_Config, bHideSlowWarnings), false, CfgFlag::DEFAULT),
+ 	ConfigSetting("HideStateWarnings", SETTING(g_Config, bHideStateWarnings), false, CfgFlag::DEFAULT),
+ 	ConfigSetting("JitDisableFlags", SETTING(g_Config, uJitDisableFlags), (uint32_t)0, CfgFlag::PER_GAME),
++	ConfigSetting("FrameGeneration", SETTING(g_Config, iFrameGen), 0, CfgFlag::PER_GAME),
+ 	ConfigSetting("CPUSpeed", SETTING(g_Config, iLockedCPUSpeed), 0, CfgFlag::PER_GAME | CfgFlag::REPORT)
+ 		.Label(I18NCat::SYSTEM, "PSP system clock speed").Range(0, 1000).Units("MHz").ZeroLabel("Auto"),
+ };
+@@ -811,10 +812,10 @@ struct ConfigTranslator {
  typedef ConfigTranslator<GPUBackend, GPUBackendToString, GPUBackendFromString> GPUBackendTranslator;
  
  static std::string DefaultInfrastructureUsername() {
@@ -523,7 +744,7 @@ index 39bb5fd..b000127 100644
  		!g_Config.sNickName.empty() &&
  		g_Config.sNickName == SanitizeString(g_Config.sNickName, StringRestriction::AlphaNumDashUnderscore, 3, 16)) {
  		return g_Config.sNickName;
-@@ -936,7 +936,7 @@ static int DefaultAnalogAltSpeedPercent() {
+@@ -936,7 +937,7 @@ static int DefaultAnalogAltSpeedPercent() {
  
  static constexpr const char *externalDisplayNames[] = { "Show the game", "Mirror / Off" };
  static constexpr const char *gpuBackendNames[] = { "OpenGL", "Direct3D 9", "Direct3D 11", "Vulkan", "Metal" };
@@ -532,7 +753,16 @@ index 39bb5fd..b000127 100644
  static constexpr const char *msaaLevelNames[] = { "Off", "2x", "4x", "8x", "16x" };
  static constexpr const char *androidHwScaleNames[] = { "Native device resolution", "Same as Rendering resolution", "1x PSP", "2x PSP", "3x PSP", "4x PSP", "5x PSP" };
  static constexpr const char *frameSkipNames[] = { "Off", "1", "2", "3", "4" };
-@@ -1539,7 +1539,7 @@ static constexpr ConfigSetting systemParamSettings[] = {
+@@ -962,6 +963,8 @@ static constexpr const char *androidFramerateModeNames[] = { "Default", "Request
+ 
+ static constexpr ConfigSetting graphicsSettings[] = {
+ 	ConfigSetting("iShowStatusFlags", SETTING(g_Config, iShowStatusFlags), 0, CfgFlag::PER_GAME),
++	ConfigSetting("InfoBox", SETTING(g_Config, iInfoBox), 2, CfgFlag::PER_GAME),
++	ConfigSetting("FpsGraph", SETTING(g_Config, bFpsGraph), false, CfgFlag::PER_GAME),
+ 	ConfigSetting("GraphicsBackend", SETTING(g_Config, iGPUBackend), &DefaultGPUBackend, &GPUBackendTranslator::To, &GPUBackendTranslator::From, CfgFlag::DEFAULT | CfgFlag::REPORT)
+ 		.Label(I18NCat::GRAPHICS, "Backend").Choices(gpuBackendNames),
+ 	ConfigSetting("ExternalDisplay", SETTING(g_Config, iExternalDisplay), (int)ExternalDisplayMode::SHOW_GAME, CfgFlag::DEFAULT)
+@@ -1539,7 +1542,7 @@ static constexpr ConfigSetting systemParamSettings[] = {
  		.Label(I18NCat::SYSTEM, "PSP Model").Choices(pSPModelNames),
  	ConfigSetting("PSPFirmwareVersion", SETTING(g_Config, iFirmwareVersion), PSP_DEFAULT_FIRMWARE, CfgFlag::PER_GAME | CfgFlag::REPORT),
  	ConfigSetting("SceRegCategoryVersion", SETTING(g_Config, iSceRegCategoryVersion), 1, CfgFlag::DEFAULT),
@@ -541,16 +771,17 @@ index 39bb5fd..b000127 100644
  	ConfigSetting("MacAddress", SETTING(g_Config, sMACAddress), "", CfgFlag::PER_GAME),
  	ConfigSetting("GameLanguage", SETTING(g_Config, iLanguage), -1, CfgFlag::PER_GAME | CfgFlag::REPORT)
  		.Label(I18NCat::PSPSETTINGS, "Game language").Choices(gameLanguageNames, -1),
-@@ -1621,7 +1621,7 @@ static constexpr ConfigSetting upgradeSettings[] = {
+@@ -1621,7 +1624,8 @@ static constexpr ConfigSetting upgradeSettings[] = {
  };
  
  static constexpr ConfigSetting themeSettings[] = {
 -	ConfigSetting("ThemeName", SETTING(g_Config, sThemeName), "Default", CfgFlag::DEFAULT),
 +	ConfigSetting("ThemeName", SETTING(g_Config, sThemeName), "PS5SXP", CfgFlag::DEFAULT),
++	ConfigSetting("ShelfItems", SETTING(g_Config, iShelfItems), 0, CfgFlag::DEFAULT),
  };
  
  static constexpr ConfigSetting vrSettings[] = {
-@@ -2206,6 +2206,11 @@ void Config::PostLoadCleanup() {
+@@ -2206,6 +2210,11 @@ void Config::PostLoadCleanup() {
  		touchControlsPortrait.ResetLayout();
  	}
  
@@ -562,6 +793,54 @@ index 39bb5fd..b000127 100644
  	// JIT_IR is the same core as JIT now that every native JIT is IR-based, and the settings no
  	// longer offer it.
  	if (iCpuCore == (int)CPUCore::JIT_IR) {
+diff --git a/Core/Config.h b/Core/Config.h
+index 683bbd3..7b99829 100644
+--- a/Core/Config.h
++++ b/Core/Config.h
+@@ -268,6 +268,9 @@ struct Config : public ConfigBlock {
+ 	bool bSASMixingThread;
+ 	int iIOTimingMethod;
+ 	int iLockedCPUSpeed;
++	int iInfoBox;  // 0 none, 1 FPS, 2 FPS and load
++	bool bFpsGraph;
++	int iFrameGen;  // PS5SXP: FrameGenMode
+ 	bool bAutoSaveSymbolMap;
+ 	bool bCompressSymbols;
+ 	bool bCacheFullIsoInRam;
+@@ -503,6 +506,7 @@ struct Config : public ConfigBlock {
+ 	int iSettingsCurrentTab;
+ 
+ 	std::string sThemeName;
++	int iShelfItems;  // PS5SXP: 0 cases, 1 UMDs
+ 
+ 	// These aren't saved, just for instant debugging.
+ 	bool bLogFrameDrops;
+diff --git a/Core/FrameTiming.cpp b/Core/FrameTiming.cpp
+index 79a6e46..30c8fc0 100644
+--- a/Core/FrameTiming.cpp
++++ b/Core/FrameTiming.cpp
+@@ -34,6 +34,7 @@
+ #include "Core/HW/Display.h"
+ #include "Core/HLE/sceNet.h"
+ #include "Core/FrameTiming.h"
++#include "Common/GPU/Vulkan/FrameGen/SXFrameGen.h"
+ 
+ FrameTiming g_frameTiming;
+ 
+@@ -95,6 +96,13 @@ void FrameTiming::ComputePresentMode(Draw::DrawContext *draw, bool fastForward)
+ 		return;
+ 	}
+ 
++	if (SXFrameGen::Wanted()) {
++		// Each frame is shown, in order.
++		fastForwardSkipFlip_ = true;
++		presentMode_ = Draw::PresentMode::FIFO;
++		return;
++	}
++
+ 	// More than one present mode is supported. Use careful logic.
+ 
+ 	// The user has requested vsync off.
 diff --git a/Core/Instance.cpp b/Core/Instance.cpp
 index 67d2586..56c8623 100644
 --- a/Core/Instance.cpp
@@ -719,15 +998,17 @@ index bdc9011..43e9b4f 100644
  
  #if PPSSPP_PLATFORM(IOS)
 diff --git a/UI/CMakeLists.txt b/UI/CMakeLists.txt
-index 2d86374..6a01c08 100644
+index 2d86374..068c6bd 100644
 --- a/UI/CMakeLists.txt
 +++ b/UI/CMakeLists.txt
-@@ -67,6 +67,18 @@ list(APPEND UISource
+@@ -67,6 +67,20 @@ list(APPEND UISource
  	MiscViews.cpp
  	PauseScreen.h
  	PauseScreen.cpp
 +	SXCovers.cpp
 +	SXCovers.h
++	SXInfoBox.cpp
++	SXInfoBox.h
 +	SXIntro.cpp
 +	SXIntro.h
 +	SXPages.cpp
@@ -741,7 +1022,7 @@ index 2d86374..6a01c08 100644
  	SimpleDialogScreen.h
  	SimpleDialogScreen.cpp
  	TabbedDialogScreen.h
-@@ -161,4 +173,7 @@ list(APPEND UISource
+@@ -161,4 +175,7 @@ list(APPEND UISource
  # to be defined before this add_subdirectory() call rather than in here.
  add_library(ppsspp_ui STATIC ${UISource})
  target_link_libraries(ppsspp_ui Common Core)
@@ -750,18 +1031,21 @@ index 2d86374..6a01c08 100644
 +endif()
  setup_target_project(ppsspp_ui UI)
 diff --git a/UI/EmuScreen.cpp b/UI/EmuScreen.cpp
-index 390cd43..96e928a 100644
+index 390cd43..01fd5b2 100644
 --- a/UI/EmuScreen.cpp
 +++ b/UI/EmuScreen.cpp
-@@ -79,6 +79,7 @@ using namespace std::placeholders;
+@@ -78,7 +78,10 @@ using namespace std::placeholders;
+ #include "Core/Screenshot.h"
  #include "Core/HLE/__sceAudio.h"
  #include "Core/HW/Display.h"
++#include "Common/GPU/Vulkan/FrameGen/SXFrameGen.h"
  
++#include "UI/SXInfoBox.h"
 +#include "UI/SXScreens.h"
  #include "UI/BackgroundAudio.h"
  #include "UI/GamepadEmu.h"
  #include "UI/PauseScreen.h"
-@@ -206,7 +207,7 @@ bool EmuScreen::bootAllowStorage(const Path &filename) {
+@@ -206,7 +209,7 @@ bool EmuScreen::bootAllowStorage(const Path &filename) {
  
  	case PERMISSION_STATUS_DENIED:
  		if (!bootPending_) {
@@ -770,7 +1054,17 @@ index 390cd43..96e928a 100644
  		}
  		return false;
  
-@@ -315,7 +316,7 @@ void EmuScreen::ProcessGameBoot(const Path &filename) {
+@@ -273,6 +276,9 @@ void EmuScreen::ProcessGameBoot(const Path &filename) {
+ 		g_BackgroundAudio.SetGame(Path());
+ 		bootPending_ = false;
+ 		errorMessage_ = error_string;
++#if PPSSPP_PLATFORM(PS5)
++		printf("[game] FAILED: %s\n", error_string.c_str());
++#endif
+ 		ERROR_LOG(Log::Boot, "Boot failed: %s", errorMessage_.c_str());
+ 		return;
+ 	case BootState::Complete:
+@@ -315,7 +321,7 @@ void EmuScreen::ProcessGameBoot(const Path &filename) {
  		case CloudFileState::Cancelled:
  			waitedForCloudDownload_ = false;
  			bootPending_ = false;
@@ -779,7 +1073,7 @@ index 390cd43..96e928a 100644
  			return;
  		case CloudFileState::Local:
  			if (waitedForCloudDownload_) {
-@@ -500,7 +501,7 @@ void EmuScreen::bootComplete() {
+@@ -500,7 +506,7 @@ void EmuScreen::bootComplete() {
  
  #ifndef MOBILE_DEVICE
  	if (g_Config.bFirstRun) {
@@ -788,7 +1082,7 @@ index 390cd43..96e928a 100644
  	}
  #endif
  
-@@ -657,7 +658,7 @@ void EmuScreen::sendMessage(UIMessage message, const char *value) {
+@@ -657,7 +663,7 @@ void EmuScreen::sendMessage(UIMessage message, const char *value) {
  	// External commands, like from the Windows UI.
  	// This happens on the main thread.
  	if (message == UIMessage::REQUEST_GAME_PAUSE && screenManager()->topScreen() == this) {
@@ -797,7 +1091,7 @@ index 390cd43..96e928a 100644
  	} else if (message == UIMessage::REQUEST_GAME_STOP && value && !strcmp(value, "confirm")) {
  		// From a menu or shortcut (like Ctrl+W): ask the way the pause screen's Exit does.
  		if (!bootPending_) {
-@@ -702,7 +703,7 @@ void EmuScreen::sendMessage(UIMessage message, const char *value) {
+@@ -702,7 +708,7 @@ void EmuScreen::sendMessage(UIMessage message, const char *value) {
  		if (!PSP_InitStart(PSP_CoreParameter())) {
  			bootPending_ = false;
  			WARN_LOG(Log::Loader, "Error resetting");
@@ -806,7 +1100,7 @@ index 390cd43..96e928a 100644
  			return;
  		}
  	} else if (message == UIMessage::REQUEST_GAME_BOOT) {
-@@ -804,7 +805,7 @@ void EmuScreen::sendMessage(UIMessage message, const char *value) {
+@@ -804,7 +810,7 @@ void EmuScreen::sendMessage(UIMessage message, const char *value) {
  			// A TV has no built-in back button, so this is the fallback way to get into the menu.
  			// Don't do it on the first resume though, in case we launch directly into emuscreen, like from a frontend - see #18926
  			if (!equals(value, "first")) {
@@ -815,7 +1109,7 @@ index 390cd43..96e928a 100644
  			}
  		}
  	} else if (message == UIMessage::REQUEST_PLAY_SOUND) {
-@@ -1749,7 +1750,7 @@ void EmuScreen::update() {
+@@ -1749,7 +1755,7 @@ void EmuScreen::update() {
  
  	if (pauseTrigger_) {
  		pauseTrigger_ = false;
@@ -824,7 +1118,7 @@ index 390cd43..96e928a 100644
  	}
  
  	if (!PSP_IsInited())
-@@ -1810,7 +1811,7 @@ bool EmuScreen::checkPowerDown() {
+@@ -1810,7 +1816,7 @@ bool EmuScreen::checkPowerDown() {
  
  void EmuScreen::leaveGame() {
  	// Switch screens even when exiting, so the game gets shut down the usual way.
@@ -833,7 +1127,36 @@ index 390cd43..96e928a 100644
  	if (g_Config.bPauseMenuExitsEmulator) {
  		INFO_LOG(Log::System, "Game ended, exiting (--pause-menu-exit)");
  		System_ExitApp();
-@@ -2137,7 +2138,7 @@ ScreenRenderFlags EmuScreen::RunEmulation(bool skipBufferEffects) {
+@@ -1996,6 +2002,20 @@ bool EmuScreen::renderOutput(const OutputDisplay &output) {
+ 	return true;
+ }
+ 
++static void MarkFrameForFrameGen(bool top) {
++	FrameGenMark mark;
++	mark.mode = (FrameGenMode)g_Config.iFrameGen;
++	mark.game = top && coreState != CORE_STEPPING_CPU && coreState != CORE_STEPPING_GE;
++	mark.vblanks = __DisplayGetNumVblanks();
++	mark.flips = __DisplayGetFlipCount();
++	float vps = 0.0f;
++	__DisplayGetVPS(&vps);
++	mark.speed = vps > 1.0f ? vps * 100.0 / 59.94 : 100.0;
++	mark.nominal = PSP_CoreParameter().fpsLimit == FPSLimit::NORMAL && !PSP_CoreParameter().fastForward;
++	SXFrameGen::Mark(mark);
++	SX::InfoBoxCount();
++}
++
+ ScreenRenderFlags EmuScreen::render(ScreenRenderMode mode) {
+ 	// Moved from update, because we want it to be possible for booting to happen even when the screen
+ 	// is in the background, like when choosing Reset from the pause menu.
+@@ -2049,6 +2069,7 @@ ScreenRenderFlags EmuScreen::render(ScreenRenderMode mode) {
+ 	draw->SetViewport(viewport);
+ 
+ 	ProcessQueuedVKeys();
++	MarkFrameForFrameGen((mode & ScreenRenderMode::TOP) != 0);
+ 
+ 	const bool skipBufferEffects = skipBufferEffects_;
+ 
+@@ -2137,7 +2158,7 @@ ScreenRenderFlags EmuScreen::RunEmulation(bool skipBufferEffects) {
  			if (!PSP_InitStart(PSP_CoreParameter())) {
  				bootPending_ = false;
  				WARN_LOG(Log::Loader, "Error resetting");
@@ -842,6 +1165,24 @@ index 390cd43..96e928a 100644
  			}
  			return flags;
  		}
+@@ -2242,7 +2263,7 @@ bool EmuScreen::hasVisibleUI() {
+ 	// Regular but uncommon UI.
+ 	if (saveStatePreview_->GetVisibility() != UI::V_GONE || loadingSpinner_->GetVisibility() == UI::V_VISIBLE || saveStateSpinner_->GetVisibility() == UI::V_VISIBLE)
+ 		return true;
+-	if (!g_OSD.IsEmpty() || g_Config.bShowTouchControls || g_Config.iShowStatusFlags != 0)
++	if (!g_OSD.IsEmpty() || g_Config.bShowTouchControls || g_Config.iShowStatusFlags != 0 || SX::InfoBoxVisible())
+ 		return true;
+ 	DisplayLayoutConfig &config = g_Config.GetDisplayLayoutConfig(GetDeviceOrientation());
+ 	if (config.bEnableCardboardVR || g_Config.bEnableNetworkChat)
+@@ -2289,6 +2310,8 @@ void EmuScreen::renderUI() {
+ 		if ((DebugOverlay)g_Config.iDebugOverlay == DebugOverlay::CONTROL) {
+ 			DrawControlMapperOverlay(ctx, ctx->GetLayoutBounds(ViewLayoutMode::ApplyInsets, UseImmersiveMode()), g_controlMapper);
+ 		}
++		if (SX::InfoBoxVisible())
++			SX::DrawInfoBox(*ctx);
+ 		if (g_Config.iShowStatusFlags) {
+ 			// Top right, so it can't skip the side insets like the controls can.
+ 			DrawFPS(ctx, ctx->GetLayoutBounds(ViewLayoutMode::ApplyInsets, UseImmersiveMode()));
 diff --git a/UI/GPUDriverTestScreen.cpp b/UI/GPUDriverTestScreen.cpp
 index e632698..cf0a95c 100644
 --- a/UI/GPUDriverTestScreen.cpp

@@ -13,6 +13,10 @@
 #include <string>
 #include <vector>
 
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
 #include "ppsspp_config.h"
 #include "Common/Audio/AudioBackend.h"
 #include "Common/Data/Encoding/Utf8.h"
@@ -30,6 +34,11 @@ int sceKernelLoadStartModule(const char *path, size_t args, const void *argp, ui
 int sceKernelDlsym(int handle, const char *symbol, void **addr);
 int sceSystemServiceParamGetInt(int param, int *value);
 int sceUserServiceGetInitialUser(int32_t *user);
+int sceNetInit(void);
+int sceNetPoolCreate(const char *name, int size, int flags);
+int sceNetResolverCreate(const char *name, int pool, int flags);
+int sceNetResolverStartNtoa(int resolver, const char *host, struct in_addr *addr, int timeout, int retries, int flags);
+int sceNetResolverDestroy(int resolver);
 }
 
 static std::atomic<bool> g_quit;
@@ -49,6 +58,26 @@ void PS5_SetDisplay(int width, int height, float hz) {
 	g_width = width;
 	g_height = height;
 	g_hz = hz;
+}
+
+// For PPSSPP's own connections (Common/Net/Resolve.cpp). The covers have the same in https/SXHttpsPS5.cpp.
+bool PS5_ResolveHost(const char *host, char *address, size_t size) {
+	in_addr addr{};
+	if (inet_pton(AF_INET, host, &addr) != 1) {
+		static const int pool = [] {
+			sceNetInit();  // Fails when it's up already.
+			return sceNetPoolCreate("ps5sxp-dns", 64 * 1024, 0);
+		}();
+		const int resolver = sceNetResolverCreate("ps5sxp-dns", pool, 0);
+		const int rc = resolver < 0 ? resolver : sceNetResolverStartNtoa(resolver, host, &addr, 0, 0, 0);
+		if (resolver >= 0)
+			sceNetResolverDestroy(resolver);
+		if (rc < 0) {
+			printf("[net] can't find %s (%08x)\n", host, rc);
+			return false;
+		}
+	}
+	return inet_ntop(AF_INET, &addr, address, size) != nullptr;
 }
 
 void PS5_Notify(const std::string &text) {
@@ -217,6 +246,11 @@ std::vector<std::string> System_GetCameraDeviceList() { return {}; }
 
 bool System_MakeRequest(SystemRequestType type, int requestId, const std::string &param1, const std::string &param2, int64_t param3, int64_t param4) {
 	switch (type) {
+	case SystemRequestType::SET_WINDOW_TITLE:
+		// The report's game (installer/src/report.c).
+		if (!param1.empty())
+			printf("[game] start: %s\n", param1.c_str());
+		return true;
 	case SystemRequestType::EXIT_APP:
 		g_quit = true;
 		return true;

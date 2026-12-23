@@ -69,9 +69,13 @@ public:
 	using MeshColor = std::function<uint32_t(float, float)>;
 	void Mesh(Draw::Texture *texture, float x, float y, float w, float h, float u1, float v1, float u2, float v2, int cols, int rows, const MeshColor &color);
 
+	// Any surface, cols by rows cells: at gives a corner. z goes along PushPlane's out.
+	struct Vertex { float x, y, z, u, v; uint32_t color; };
+	void Surface(Draw::Texture *texture, int cols, int rows, const std::function<Vertex(int, int)> &at);
+
 	// Until Pop, what's drawn lies on a plane in space. The three are canvas coordinates times w, and w: at the drawing's (0, 0), and what
 	// a step to the right and one down add.
-	void PushPlane(const float origin[3], const float right[3], const float down[3]);
+	void PushPlane(const float origin[3], const float right[3], const float down[3], const float *out = nullptr);
 	void Pop();
 
 private:
@@ -218,6 +222,8 @@ private:
 void ResetSetting(void *setting);
 std::vector<Row> PictureRows();
 Row ThemeRow();
+Row ShelfRow();
+Row LogsRow();
 Row UpdateRow();
 
 class SheetHost;

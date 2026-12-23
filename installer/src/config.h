@@ -2,7 +2,7 @@
 #pragma once
 
 #define INSTALLER_NAME "PS5SXP Installer"
-#define INSTALLER_VERSION "1.0"
+#define INSTALLER_VERSION "1.1"
 #define INSTALLER_UA "PS5SXP-Installer/" INSTALLER_VERSION
 
 #define INSTALLER_VARIANT ""
@@ -13,6 +13,16 @@
 #define GH_DOWNLOAD_PREFIX "https://github.com/" GH_REPO "/releases/download/"
 
 #define TITLE_ID "PPSA99403"
+
+/* Where the session reports go: the Cloudflare Worker PS5SX2 and PS5SX3 use too. It picks the Discord channel by a report's first
+ * line (report.c), and knows the headers by the name X-PS5SX2-*. The rest is for what waits here when it can't be sent. */
+#ifndef RELAY_URL_DEFAULT
+#define RELAY_URL_DEFAULT "https://ps5sx2-logs.ps5sx2.workers.dev/v1/logs"
+#endif
+#define LOGGER_POLL_SECONDS 5
+#define REPORT_MAX_BYTES (8u << 20) /* a Discord upload takes about 8-10 MB */
+#define OUTBOX_MAX_FILES 20
+#define OUTBOX_MAX_BYTES (60ull << 20)
 
 /* 1.4: how long a copy PS5SXP sent for an update waits for PS5SXP to close (launch.h). */
 #define APP_EXIT_WAIT_SECONDS 90

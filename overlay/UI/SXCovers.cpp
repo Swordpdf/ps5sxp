@@ -39,10 +39,13 @@ int sceNetCtlGetState(int *state);
 
 namespace SX {
 
-static const char *const SUFFIX[COVER_FACES] = { "", "_back", "_spine" };
+static const char *const SUFFIX[COVER_FACES] = { "", "_back", "_spine", "_disc" };
 // Width to height of the case's faces, as in SXScreens.cpp.
-static constexpr float SHAPE[COVER_FACES] = { 350.0f / 590.0f, 350.0f / 590.0f, 48.0f / 590.0f };
+static constexpr float SHAPE[COVER_FACES] = { 350.0f / 590.0f, 350.0f / 590.0f, 48.0f / 590.0f, 1.0f };
 static constexpr int MAX_HEIGHT = 1200;  // A case's height on a 4K screen.
+static constexpr int DISC_SIZE = 1000;
+// A UMD's plastic, where a picture of one has nothing.
+static constexpr uint8_t SHELL[3] = { 226, 229, 236 };
 static constexpr size_t MAX_FILE = 32 << 20;
 static constexpr int64_t MISSING_FOR = 14 * 24 * 3600;
 
@@ -200,7 +203,7 @@ void Covers::DeviceLost() {
 	wanted_.clear();
 }
 
-void Covers::Want(Draw::DrawContext *draw, const std::vector<Game> &games) {
+void Covers::Want(Draw::DrawContext *draw, const std::vector<Game> &games, bool discs) {
 	const double now = time_now_d();
 	std::lock_guard<std::mutex> guard(lock_);
 	bool made = false;
@@ -237,8 +240,9 @@ void Covers::Want(Draw::DrawContext *draw, const std::vector<Game> &games) {
 			++iter;
 		}
 	}
-	if (wanted_ != games) {
+	if (wanted_ != games || discs_ != discs) {
 		wanted_ = games;
+		discs_ = discs;
 		wake_.notify_all();
 	}
 }
@@ -276,7 +280,7 @@ void Covers::ReadList() {
 			std::string_view part = line.substr(start, space - start);
 			if (part.size() < 3 || part[1] != '=')
 				continue;
-			const int face = part[0] == 'f' ? COVER_FRONT : part[0] == 'b' ? COVER_BACK : part[0] == 's' ? COVER_SPINE : -1;
+			const int face = part[0] == 'f' ? COVER_FRONT : part[0] == 'b' ? COVER_BACK : part[0] == 's' ? COVER_SPINE : part[0] == 'd' ? COVER_DISC : -1;
 			part.remove_prefix(2);
 			if (part.back() == '*')
 				part.remove_suffix(1);
@@ -295,6 +299,29 @@ const Covers::Links *Covers::LinksOf(const Game &game) const {
 	if (iter == links_.end())
 		iter = links_.find("~" + Squash(game.title));
 	return iter != links_.end() ? &iter->second : nullptr;
+}
+
+// A UMD's picture is the whole thing, cut out: what isn't clear is as large as the UMD.
+void Covers::FitDisc(const uint32_t *pixels, int w, int h, float *sx, float *sy, float *sw, float *sh) {
+	int x0 = w, y0 = h, x1 = -1, y1 = -1;
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			if ((pixels[(size_t)y * w + x] >> 24) < 128)
+				continue;
+			x0 = std::min(x0, x);
+			x1 = std::max(x1, x);
+			y0 = std::min(y0, y);
+			y1 = y;
+		}
+	}
+	// Something else than a UMD, or nearly empty: as it is.
+	const int bw = x1 - x0 + 1, bh = y1 - y0 + 1;
+	if (bw < w / 3 || bh < h / 3 || bw > bh * 5 / 4 || bh > bw * 5 / 4)
+		return;
+	*sx = (float)x0;
+	*sy = (float)y0;
+	*sw = (float)bw;
+	*sh = (float)bh;
 }
 
 // Makes a picture its face's shape, without changing its own: a little off is stretched or cut, a lot off gets the case's color around it.
@@ -316,10 +343,13 @@ std::unique_ptr<Covers::Picture> Covers::Decode(const std::string &file, CoverFa
 		pixels = turned.data();
 		std::swap(w, h);
 	}
-	const float shape = SHAPE[face], aspect = (float)w / h, off = std::max(aspect / shape, shape / aspect);
+	const float shape = SHAPE[face], aspect = (float)w / h, off = std::max(aspect / shape, shape / aspect);  // A UMD's isn't looked at.
 	const float stretch = face == COVER_SPINE ? 1.12f : 1.04f, cut = face == COVER_SPINE ? 1.60f : 1.12f;
 	float sx = 0, sy = 0, sw = (float)w, sh = (float)h;
-	if (off > stretch && off <= cut) {
+	const bool disc = face == COVER_DISC;
+	if (disc)
+		FitDisc(pixels, w, h, &sx, &sy, &sw, &sh);
+	else if (off > stretch && off <= cut) {
 		if (aspect > shape) {
 			sw = h * shape;
 			sx = (w - sw) * 0.5f;
@@ -329,10 +359,10 @@ std::unique_ptr<Covers::Picture> Covers::Decode(const std::string &file, CoverFa
 		}
 	}
 	auto out = std::make_unique<Picture>();
-	out->h = std::clamp((int)(off > cut && aspect > shape ? w / shape : sh), 16, MAX_HEIGHT);
+	out->h = disc ? std::clamp((int)std::max(sw, sh), 16, DISC_SIZE) : std::clamp((int)(off > cut && aspect > shape ? w / shape : sh), 16, MAX_HEIGHT);
 	out->w = std::max(4, (int)lroundf(out->h * shape));
 	int dx = 0, dy = 0, dw = out->w, dh = out->h;
-	if (off > cut) {
+	if (off > cut && !disc) {
 		if (aspect > shape)
 			dh = std::max(1, (int)(dw / aspect));
 		else
@@ -372,8 +402,9 @@ std::unique_ptr<Covers::Picture> Covers::Decode(const std::string &file, CoverFa
 				add(px, py, (1 - fx) * (1 - fy)); add(px + 1, py, fx * (1 - fy));
 				add(px, py + 1, (1 - fx) * fy); add(px + 1, py + 1, fx * fy);
 			}
-			// The decoder multiplied by alpha: over black.
-			const auto part = [&](int i) { return (uint32_t)std::clamp(sum[i] / std::max(weight, 0.0001f) + 0.5f, 0.0f, 255.0f); };
+			// The decoder multiplied by alpha: over black, or a UMD's plastic.
+			const float clear = disc ? 1.0f - std::min(1.0f, sum[3] / std::max(weight, 0.0001f) / 255.0f) : 0.0f;
+			const auto part = [&](int i) { return (uint32_t)std::clamp(sum[i] / std::max(weight, 0.0001f) + clear * SHELL[i] + 0.5f, 0.0f, 255.0f); };
 			to[(size_t)(y + dy) * out->w + x + dx] = part(0) | part(1) << 8 | part(2) << 16 | 0xFF000000u;
 		}
 	}
@@ -506,9 +537,30 @@ void Covers::Run() {
 				onDisk = disk;
 			}
 		};
-		for (CoverFace f : { COVER_FRONT, COVER_SPINE, COVER_BACK })
-			pick(true, f, 1000);
-		if (downloads && time_now_d() >= retryAt_) {
+		if (discs_) {
+			// A front only stands in for a UMD that has no picture.
+			const auto fronts = [&](bool disk) {
+				for (size_t i = 0; i < wanted_.size() && face < 0; i++) {
+					const auto iter = entries_.find(wanted_[i].id);
+					if (iter == entries_.end() || !iter->second.done[COVER_DISC] || iter->second.loaded[COVER_DISC] || iter->second.art.face[COVER_DISC] ||
+						(disk ? iter->second.looked[COVER_FRONT] : iter->second.done[COVER_FRONT]))
+						continue;
+					game = wanted_[i];
+					face = COVER_FRONT;
+					onDisk = disk;
+				}
+			};
+			pick(true, COVER_DISC, 1000);
+			fronts(true);
+			if (downloads && time_now_d() >= retryAt_) {
+				pick(false, COVER_DISC, 1000);
+				fronts(false);
+			}
+		} else {
+			for (CoverFace f : { COVER_FRONT, COVER_SPINE, COVER_BACK })
+				pick(true, f, 1000);
+		}
+		if (!discs_ && downloads && time_now_d() >= retryAt_) {
 			pick(false, COVER_FRONT, 3);
 			pick(false, COVER_BACK, 1);
 			pick(false, COVER_FRONT, 1000);

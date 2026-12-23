@@ -100,7 +100,7 @@ bool Useless(const SettingItem &item) {
 	if (item.ptr && std::find(std::begin(settings), std::end(settings), item.ptr) != std::end(settings))
 		return true;
 	return IsAny(item.text, { "Theme", "RetroAchievements", "Quick start guide for multiplayer", "Open PPSSPP Multiplayer Wiki Page",
-		"Show Memory Stick folder", "Enable Compatibility Server Reports" });
+		"Show FPS Counter", "Show Speed", "Show Memory Stick folder", "Enable Compatibility Server Reports" });
 }
 
 // Links whose page is short enough to be a group of the page they're on.
@@ -412,6 +412,9 @@ std::vector<Row> CategoryRows(SheetHost *host, int category, bool thisGame, bool
 		if (!inGame)
 			rows.push_back(UpdateRow());
 		rows.push_back(ThemeRow());
+		if (!inGame)
+			rows.push_back(ShelfRow());
+		rows.push_back(LogsRow());
 	}
 	if (category == SAVES && inGame) {
 		Row cheats;

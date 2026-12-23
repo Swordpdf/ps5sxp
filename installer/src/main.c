@@ -3,13 +3,16 @@
  * Sent by hand (the launch block empty), it installs the latest release from GitHub when it is newer than what is installed
  * (install.c), then leaves. Sent by PS5SXP for an update (INSTALLER_LAUNCH_RELAUNCH in launch.h), it first waits until PS5SXP is
  * gone, and starts it again when the install went through or there was nothing to install.
- * PS5SX2's installer without its logger: nothing is kept or sent.
- * Switches (empty files in /data/PS5SXP-Installer): no-install, reinstall (used once). */
+ * Sent by PS5SXP at its start (INSTALLER_LAUNCH_LOGGER) it installs nothing: it stays running as the logger, and sends each
+ * session's report when PS5SXP closes (logger.c). A copy sent by hand becomes the logger too, once it has installed.
+ * Switches (empty files in /data/PS5SXP-Installer): no-install, reinstall (used once), no-log-upload (no logger: the menu's
+ * "Session logs" writes it), send-shelf-logs. */
 #include "config.h"
 #include "fsx.h"
 #include "install.h"
 #include "launch.h"
 #include "log.h"
+#include "logger.h"
 #include "paths.h"
 #include "plat.h"
 #include "tls.h"
@@ -117,9 +120,8 @@ int main(int argc, char **argv) {
              (int)launch.app_pid, logger_only ? "as its session logger" : "for an update",
              launch.expect_tag[0] ? "; the shelf showed " : "", launch.expect_tag);
 
-  if (logger_only) {
-    /* PS5SXP ships the logging build; a no-log build put in its place has nothing to do here. */
-    log_line("---- done (the no-log build has no logger)");
+  if (logger_only && fs_exists(g_p.no_log_upload)) {
+    log_line("---- done (the logger is switched off: %s)", g_p.no_log_upload);
     return 0;
   }
 
@@ -149,6 +151,22 @@ int main(int argc, char **argv) {
     log_line("PS5SXP is not started again: the update didn't go through (see above)");
   }
 
+  if (plat_test_env("PS5SXP_TEST_NO_LOGGER")) {
+    log_line("---- done (host test: no logger)");
+    if (tls_ok)
+      tls_global_free();
+    return 0;
+  }
+  int lfd = -1;
+  const int lk = fs_lock(g_p.logger_lock, &lfd);
+  if (lk == 0) {
+    logger_run();
+    fs_unlock(lfd);
+  } else if (lk == 1) {
+    log_line("logger: another copy is already running");
+  } else {
+    log_line("logger: %s", err_get());
+  }
   log_line("---- done");
   if (tls_ok)
     tls_global_free();

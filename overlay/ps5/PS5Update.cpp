@@ -5,11 +5,16 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <fcntl.h>
 #include <netinet/in.h>
+#include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
+#include "UI/SXUpdate.h"
 #include "ps5/PS5Title.h"
 
 // installer/src/launch.h: the block the installer has in its file, with zeros after the marker.
@@ -23,8 +28,12 @@ struct LaunchBlock {
 static_assert(sizeof(LaunchBlock) == 176);
 constexpr uint32_t MAGIC = 0x49505853;
 constexpr uint32_t START_AGAIN = 1;
+constexpr uint32_t LOGGER = 2;
 
-bool PS5_StartInstaller(const std::string &tag, const std::string &expected, std::string *error) {
+static const char LOGS_OFF[] = "/data/PS5SXP-Installer/no-log-upload";
+static const char LOGGER_LOCK[] = "/data/PS5SXP-Installer/logger.lock";
+
+static bool SendInstaller(uint32_t flags, const std::string &tag, const std::string &expected, std::string *error) {
 	std::vector<char> elf;
 	for (const char *path : { "/app0/PS5SXPInstaller.elf", "/data/homebrew/" PS5SXP_TITLE_ID "/PS5SXPInstaller.elf" }) {
 		FILE *file = fopen(path, "rb");
@@ -51,7 +60,7 @@ bool PS5_StartInstaller(const std::string &tag, const std::string &expected, std
 	}
 	block.magic = MAGIC;
 	block.size = sizeof(block);
-	block.flags = START_AGAIN;
+	block.flags = flags;
 	block.pid = (int32_t)getpid();
 	snprintf(block.tag, sizeof(block.tag), "%s", tag.c_str());
 	snprintf(block.expected, sizeof(block.expected), "%s", expected.c_str());
@@ -78,11 +87,53 @@ bool PS5_StartInstaller(const std::string &tag, const std::string &expected, std
 		}
 		shutdown(fd, SHUT_WR);
 	}
-	printf("[update] installer: %zu of %zu bytes sent (errno %d)\n", sent, elf.size(), errno);
+	printf("[update] %s: %zu of %zu bytes sent (errno %d)\n", flags & LOGGER ? "logger" : "installer", sent, elf.size(), errno);
 	close(fd);
 	if (sent != elf.size()) {
 		*error = "No ELF loader answered. Run your jailbreak, then try again.";
 		return false;
 	}
 	return true;
+}
+
+bool PS5_StartInstaller(const std::string &tag, const std::string &expected, std::string *error) {
+	return SendInstaller(START_AGAIN, tag, expected, error);
+}
+
+bool PS5_LogsWanted() {
+	return access(LOGS_OFF, F_OK) != 0;
+}
+
+void PS5_SetLogsWanted(bool wanted) {
+	mkdir("/data/PS5SXP-Installer", 0777);
+	if (wanted) {
+		unlink(LOGS_OFF);
+		PS5_StartLogger();
+	} else {
+		const int fd = open(LOGS_OFF, O_WRONLY | O_CREAT, 0666);
+		if (fd >= 0)
+			close(fd);
+	}
+}
+
+void PS5_StartLogger() {
+	std::thread([] {
+		if (!PS5_LogsWanted()) {
+			printf("[logs] switched off\n");
+			return;
+		}
+		// One that runs holds the lock.
+		const int fd = open(LOGGER_LOCK, O_RDWR);
+		if (fd >= 0) {
+			const bool running = flock(fd, LOCK_EX | LOCK_NB) != 0;
+			close(fd);
+			if (running) {
+				printf("[logs] the logger runs already\n");
+				return;
+			}
+		}
+		std::string error;
+		if (!SendInstaller(LOGGER, PS5SXP_TAG, "", &error))
+			printf("[logs] no logger: %s\n", error.c_str());
+	}).detach();
 }

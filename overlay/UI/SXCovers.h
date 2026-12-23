@@ -1,6 +1,6 @@
 // PS5SXP: the pictures on the games' cases. Each console gets them itself from LaunchBox's Games Database, for the games on its shelf, and keeps
 // them. PS5SX2's cover service, made smaller.
-//   covers/<ID>.jpg, <ID>_back.jpg, <ID>_spine.jpg (or .png)   the player's own, always first
+//   covers/<ID>.jpg, <ID>_back.jpg, <ID>_spine.jpg, <ID>_disc.png   the player's own, always first (.jpg or .png)
 //   covers/cache/                                             the downloads
 //   covers/nodownload                                         an empty file with this name turns the downloads off
 // Copyright (C) 2026 swordpdf. SPDX-License-Identifier: GPL-3.0-or-later
@@ -22,7 +22,7 @@ namespace Draw { class DrawContext; class Texture; }
 
 namespace SX {
 
-enum CoverFace { COVER_FRONT, COVER_BACK, COVER_SPINE, COVER_FACES };
+enum CoverFace { COVER_FRONT, COVER_BACK, COVER_SPINE, COVER_DISC, COVER_FACES };
 
 class HttpsClient;
 // A new one that's ready, or null. The name is its network memory's.
@@ -46,7 +46,8 @@ public:
 	~Covers();
 
 	// The games to have pictures for, the most wanted first. Each frame: what isn't wanted any more is freed.
-	void Want(Draw::DrawContext *draw, const std::vector<Game> &games);
+	// With discs the shelf shows UMDs: their pictures, and the fronts of the games that have none.
+	void Want(Draw::DrawContext *draw, const std::vector<Game> &games, bool discs);
 	const Art *Find(const std::string &id) const;
 	void DeviceLost();
 
@@ -74,6 +75,7 @@ private:
 	const Links *LinksOf(const Game &game) const;
 	bool Load(const std::string &id, CoverFace face);
 	bool Download(const Game &game, CoverFace face, const std::string &url);
+	static void FitDisc(const uint32_t *pixels, int w, int h, float *sx, float *sy, float *sw, float *sh);
 	std::unique_ptr<Picture> Decode(const std::string &file, CoverFace face) const;
 	void Finish(const std::string &id, CoverFace face, std::unique_ptr<Picture> picture);
 	static void Free(Entry &entry);
@@ -84,6 +86,7 @@ private:
 	std::condition_variable wake_;
 	bool stop_ = false;
 	std::vector<Game> wanted_;
+	bool discs_ = false;
 	std::map<std::string, Entry> entries_;
 
 	// The thread's.
