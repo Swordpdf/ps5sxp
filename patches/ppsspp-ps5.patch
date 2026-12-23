@@ -1,0 +1,1295 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 773b7c9..ed4f465 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -354,8 +354,27 @@ elseif(NOT OPENGL_LIBRARIES AND USING_GLES2)
+ 	set(OPENGL_LIBRARIES GLESv2 EGL)
+ endif()
+ 
++option(PS5SXP_HOST "Set to ON to build PS5SXP's screens for a Linux PC, drawn without a window" OFF)
++if(PS5SXP_HOST)
++	add_compile_definitions(PS5SXP_HOST=1)
++endif()
++
++if(PS5 OR PS5SXP_HOST)
++	# HTTPS for the covers: PS5SX2's client on mbedTLS.
++	set(SXHTTPS_DIR ${CMAKE_SOURCE_DIR}/ps5/https)
++	file(STRINGS ${SXHTTPS_DIR}/mbedtls/port/files.mk SXHTTPS_FILES REGEX "^MBEDTLS_FILES")
++	list(TRANSFORM SXHTTPS_FILES REPLACE "^MBEDTLS_FILES \\+= " "${SXHTTPS_DIR}/mbedtls/library/")
++	add_library(sxhttps STATIC ${SXHTTPS_FILES} ${SXHTTPS_DIR}/mbedtls/port/ps5sxp_mbedtls_platform.c ${SXHTTPS_DIR}/SXHttps.cpp)
++	if(PS5)
++		target_sources(sxhttps PRIVATE ${SXHTTPS_DIR}/SXHttpsPS5.cpp)
++	endif()
++	target_include_directories(sxhttps PRIVATE ${SXHTTPS_DIR} ${SXHTTPS_DIR}/mbedtls/port ${SXHTTPS_DIR}/mbedtls/include ${SXHTTPS_DIR}/mbedtls/library)
++	target_compile_definitions(sxhttps PRIVATE "MBEDTLS_CONFIG_FILE=\"ps5sxp_mbedtls_config.h\"")
++	set_property(TARGET sxhttps PROPERTY CXX_STANDARD 20)
++endif()
++
+ # The iOS app is Metal only. Must match PPSSPP_API_ANY_GL in ppsspp_config.h.
+-if(IOS AND NOT LIBRETRO)
++if((IOS AND NOT LIBRETRO) OR PS5 OR PS5SXP_HOST)
+ 	set(NO_OPENGL ON)
+ endif()
+ 
+@@ -387,7 +406,7 @@ if(MACOSX AND NOT IOS AND NOT LIBRETRO)
+ 	set(SDL3_DIR "${CMAKE_SOURCE_DIR}/SDL/macOS/SDL3.framework/Resources/CMake" CACHE PATH "SDL3 CMake config" FORCE)
+ 	find_package(SDL3 CONFIG REQUIRED)
+ 	set(SDL_LIB_TARGET SDL3::SDL3)
+-elseif(NOT LIBRETRO AND NOT IOS AND NOT HEADLESS_CROSS AND NOT ANDROID)
++elseif(NOT LIBRETRO AND NOT IOS AND NOT HEADLESS_CROSS AND NOT ANDROID AND NOT PS5 AND NOT PS5SXP_HOST)
+ 	find_package(SDL3 QUIET)
+ 	if(NOT SDL3_FOUND)
+ 		if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND (EXISTS "/usr/bin/apt" OR EXISTS "/usr/bin/apt-get" OR EXISTS "/etc/debian_version"))
+@@ -1026,6 +1045,20 @@ elseif(WIN32)
+ 	# Don't care about SDL.
+ 	set(TargetBin PPSSPPWindows)
+ elseif(LIBRETRO)
++elseif(PS5)
++	# The title's own files (the ps5 folder), as an archive. link.sh links the title from it and the other libraries.
++	add_library(ps5main STATIC
++		ps5/PS5Main.cpp
++		ps5/PS5Audio.cpp
++		ps5/PS5Pad.cpp
++		ps5/PS5System.cpp
++		ps5/PS5Crash.cpp
++		ps5/PS5Elevate.cpp ps5/PS5Libc.cpp ps5/PS5Update.cpp ps5/PS5Update.cpp
++	)
++elseif(PS5SXP_HOST)
++	# The title's screens on a Linux PC without a window, for screenshots of them.
++	add_executable(sxhost ps5/host/HostMain.cpp)
++	target_link_libraries(sxhost ppsspp_ui ${CoreLibName})
+ elseif(HEADLESS_CROSS)
+ 	# The loongarch64/riscv64 cross builds only build PPSSPPHeadless, and there's no
+ 	# SDL3 available in those sysroots, so skip the desktop SDL frontend entirely.
+@@ -1827,7 +1860,7 @@ if(MACOSX AND NOT IOS AND TargetBin)
+ 	)
+ endif()
+ 
+-if(UNIX AND NOT ANDROID AND NOT APPLE)
++if(UNIX AND NOT ANDROID AND NOT APPLE AND NOT PS5 AND NOT PS5SXP_HOST)
+ 	configure_file(
+ 		"${CMAKE_SOURCE_DIR}/ppsspp.desktop.in"
+ 		"${CMAKE_BINARY_DIR}/ppsspp.desktop"
+diff --git a/Common/CMakeLists.txt b/Common/CMakeLists.txt
+index e80b97c..c023021 100644
+--- a/Common/CMakeLists.txt
++++ b/Common/CMakeLists.txt
+@@ -374,9 +374,11 @@ add_library(Common STATIC
+ 	MemArenaPosix.cpp
+ 	MemArenaWin32.cpp
+ 	MemArenaHorizon.cpp
++	MemArenaPS5.cpp
+ 	MemArena.h
+ 	MemoryUtil.cpp
+ 	MemoryUtilHorizon.cpp
++	MemoryUtilPS5.cpp
+ 	MemoryUtil.h
+ 	MsgHandler.h
+ 	OSVersion.cpp
+@@ -420,6 +422,12 @@ if(SDL_LIB_TARGET AND TARGET SDL3::Headers)
+ 	target_link_libraries(Common SDL3::Headers)
+ endif()
+ 
++if(USE_FREETYPE_TEXT)
++	target_sources(Common PRIVATE Render/Text/draw_text_freetype.cpp Render/Text/draw_text_freetype.h)
++	target_compile_definitions(Common PUBLIC USE_FREETYPE_TEXT=1)
++	target_link_libraries(Common freetype)
++endif()
++
+ if(NOT LIBRETRO)
+ 	target_link_libraries(Common imgui)
+ endif()
+diff --git a/Common/ExceptionHandlerSetup.cpp b/Common/ExceptionHandlerSetup.cpp
+index f267095..2a9dced 100644
+--- a/Common/ExceptionHandlerSetup.cpp
++++ b/Common/ExceptionHandlerSetup.cpp
+@@ -221,6 +221,10 @@ static void sigsegv_handler(int sig, siginfo_t* info, void* raw_context) {
+ 	int sicode = info->si_code;
+ 	// Darwin reports some faults (e.g. on PROT_NONE pages) as SIGBUS.
+ 	bool addressFault = sig == SIGSEGV ? (sicode == SEGV_MAPERR || sicode == SEGV_ACCERR) : (sicode == BUS_ADRERR || sicode == BUS_ADRALN);
++#if PPSSPP_PLATFORM(PS5)
++	// The codes differ, and the rest is told from the address.
++	addressFault = true;
++#endif
+ 	if (!addressFault) {
+ 		// Not an address fault we can do anything with - an MTE, protection-key or shadow
+ 		// stack fault, or a signal sent with kill(). Returning here would re-run the
+@@ -237,6 +241,10 @@ static void sigsegv_handler(int sig, siginfo_t* info, void* raw_context) {
+ #elif defined(__APPLE__)
+ 	// uc_mcontext is a pointer here, and the registers are in its thread state.
+ 	SContext* ctx = &context->uc_mcontext->__ss;
++#elif PPSSPP_PLATFORM(PS5)
++	// The registers are laid out as FreeBSD's, but the console's context has 0x30 bytes more ahead of them.
++	mcontext_t* ctx = (mcontext_t *)((u8 *)&context->uc_mcontext + 0x30);
++	bad_address = (uintptr_t)ctx->mc_addr;
+ #else
+ 	mcontext_t* ctx = &context->uc_mcontext;
+ #endif
+@@ -273,7 +281,7 @@ void InstallExceptionHandler(BadAccessHandler badAccessHandler, bool logStackTra
+ 	sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+ 	sigemptyset(&sa.sa_mask);
+ 	sigaction(SIGSEGV, &sa, &old_sa_segv);
+-#ifdef __APPLE__
++#if defined(__APPLE__) || PPSSPP_PLATFORM(PS5)
+ 	sigaction(SIGBUS, &sa, &old_sa_bus);
+ #endif
+ }
+@@ -283,7 +291,7 @@ void UninstallExceptionHandler() {
+ 		return;
+ 	}
+ 	sigaction(SIGSEGV, &old_sa_segv, nullptr);
+-#ifdef __APPLE__
++#if defined(__APPLE__) || PPSSPP_PLATFORM(PS5)
+ 	sigaction(SIGBUS, &old_sa_bus, nullptr);
+ #endif
+ 	INFO_LOG(Log::System, "Uninstalled exception handler");
+diff --git a/Common/File/FileUtil.cpp b/Common/File/FileUtil.cpp
+index 880b85c..3f79248 100644
+--- a/Common/File/FileUtil.cpp
++++ b/Common/File/FileUtil.cpp
+@@ -1283,6 +1283,8 @@ const Path &GetExeDirectory() {
+ 			program_path.resize(sz);
+ 		ExePath = Path(program_path);
+ 
++#elif PPSSPP_PLATFORM(PS5)
++		ExePath = Path("/app0");
+ #elif (defined(__APPLE__) && !PPSSPP_PLATFORM(IOS)) || defined(__linux__) || defined(KERN_PROC_PATHNAME)
+ 		char program_path[4096]{};
+ 		uint32_t program_path_size = sizeof(program_path) - 1;
+diff --git a/Common/GPU/Vulkan/VulkanContext.cpp b/Common/GPU/Vulkan/VulkanContext.cpp
+index 4aa15e5..1ec6491 100644
+--- a/Common/GPU/Vulkan/VulkanContext.cpp
++++ b/Common/GPU/Vulkan/VulkanContext.cpp
+@@ -173,6 +173,9 @@ VkResult VulkanContext::CreateInstance(const CreateInfo &info) {
+ 		instance_extensions_enabled_.push_back(VK_KHR_WAYLAND_SURFACE_EXTENSION_NAME);
+ 	}
+ #endif
++#if defined(PS5SXP_HOST)
++	instance_extensions_enabled_.push_back("VK_EXT_headless_surface");
++#endif
+ #if defined(VK_USE_PLATFORM_DISPLAY_KHR)
+ 	if (IsInstanceExtensionAvailable(VK_KHR_DISPLAY_EXTENSION_NAME)) {
+ 		instance_extensions_enabled_.push_back(VK_KHR_DISPLAY_EXTENSION_NAME);
+@@ -1103,6 +1106,74 @@ VkResult VulkanContext::InitSurface(WindowSystem winsys, void *data1, void *data
+ 	return ReinitSurface();
+ }
+ 
++#if PPSSPP_PLATFORM(PS5)
++// The mode the display surface was made for.
++int g_ps5DisplayWidth = 1920;
++int g_ps5DisplayHeight = 1080;
++int g_ps5DisplayMilliHz = 59940;
++
++// The driver offers what the connected display takes. The largest mode, and of those the one nearest 60 Hz.
++static VkResult CreatePS5Surface(VkInstance instance, VkPhysicalDevice device, VkSurfaceKHR *surface) {
++	uint32_t count = 0;
++	vkGetPhysicalDeviceDisplayPropertiesKHR(device, &count, nullptr);
++	std::vector<VkDisplayPropertiesKHR> displays(count);
++	vkGetPhysicalDeviceDisplayPropertiesKHR(device, &count, displays.data());
++	displays.resize(count);
++
++	VkDisplayKHR display = VK_NULL_HANDLE;
++	VkDisplayModePropertiesKHR best{};
++	const auto area = [](const VkDisplayModePropertiesKHR &m) {
++		return (uint64_t)m.parameters.visibleRegion.width * m.parameters.visibleRegion.height;
++	};
++	for (const VkDisplayPropertiesKHR &d : displays) {
++		vkGetDisplayModePropertiesKHR(device, d.display, &count, nullptr);
++		std::vector<VkDisplayModePropertiesKHR> modes(count);
++		vkGetDisplayModePropertiesKHR(device, d.display, &count, modes.data());
++		modes.resize(count);
++		for (const VkDisplayModePropertiesKHR &m : modes) {
++			INFO_LOG(Log::G3D, "Display mode: %dx%d, %d mHz", m.parameters.visibleRegion.width, m.parameters.visibleRegion.height, m.parameters.refreshRate);
++			const int off = abs((int)m.parameters.refreshRate - 60000);
++			const int bestOff = abs((int)best.parameters.refreshRate - 60000);
++			if (!display || area(m) > area(best) || (area(m) == area(best) && off < bestOff)) {
++				display = d.display;
++				best = m;
++			}
++		}
++		if (display)
++			break;
++	}
++	if (!display) {
++		ERROR_LOG(Log::G3D, "The driver has no display mode");
++		return VK_ERROR_INITIALIZATION_FAILED;
++	}
++
++	vkGetPhysicalDeviceDisplayPlanePropertiesKHR(device, &count, nullptr);
++	std::vector<VkDisplayPlanePropertiesKHR> planes(count);
++	vkGetPhysicalDeviceDisplayPlanePropertiesKHR(device, &count, planes.data());
++	for (uint32_t i = 0; i < count; i++) {
++		if (planes[i].currentDisplay != VK_NULL_HANDLE && planes[i].currentDisplay != display)
++			continue;
++		VkDisplaySurfaceCreateInfoKHR info{ VK_STRUCTURE_TYPE_DISPLAY_SURFACE_CREATE_INFO_KHR };
++		info.displayMode = best.displayMode;
++		info.planeIndex = i;
++		info.planeStackIndex = planes[i].currentStackIndex;
++		info.transform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
++		info.globalAlpha = 1.0f;
++		info.alphaMode = VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR;
++		info.imageExtent = best.parameters.visibleRegion;
++		const VkResult res = vkCreateDisplayPlaneSurfaceKHR(instance, &info, nullptr, surface);
++		if (res == VK_SUCCESS) {
++			g_ps5DisplayWidth = best.parameters.visibleRegion.width;
++			g_ps5DisplayHeight = best.parameters.visibleRegion.height;
++			g_ps5DisplayMilliHz = best.parameters.refreshRate;
++		}
++		return res;
++	}
++	ERROR_LOG(Log::G3D, "The driver has no display plane");
++	return VK_ERROR_INITIALIZATION_FAILED;
++}
++#endif
++
+ VkResult VulkanContext::CreateSurface(WindowSystem winsys, void *data1, void *data2, VkSurfaceKHR *surface) {
+ 	VkResult retval = VK_SUCCESS;
+ 
+@@ -1173,7 +1244,16 @@ VkResult VulkanContext::CreateSurface(WindowSystem winsys, void *data1, void *da
+ 		break;
+ 	}
+ #endif
+-#if defined(VK_USE_PLATFORM_DISPLAY_KHR)
++#if PPSSPP_PLATFORM(PS5)
++	case WINDOWSYSTEM_DISPLAY:
++		return CreatePS5Surface(instance_, physical_devices_[physical_device_], surface);
++#elif defined(PS5SXP_HOST)
++	case WINDOWSYSTEM_DISPLAY:
++	{
++		const VkHeadlessSurfaceCreateInfoEXT info{ VK_STRUCTURE_TYPE_HEADLESS_SURFACE_CREATE_INFO_EXT };
++		return ((PFN_vkCreateHeadlessSurfaceEXT)vkGetInstanceProcAddr(instance_, "vkCreateHeadlessSurfaceEXT"))(instance_, &info, nullptr, surface);
++	}
++#elif defined(VK_USE_PLATFORM_DISPLAY_KHR)
+ 	case WINDOWSYSTEM_DISPLAY:
+ 	{
+ 		VkDisplaySurfaceCreateInfoKHR display{ VK_STRUCTURE_TYPE_DISPLAY_SURFACE_CREATE_INFO_KHR };
+diff --git a/Common/GPU/Vulkan/VulkanLoader.cpp b/Common/GPU/Vulkan/VulkanLoader.cpp
+index 3d89a3c..b74aad2 100644
+--- a/Common/GPU/Vulkan/VulkanLoader.cpp
++++ b/Common/GPU/Vulkan/VulkanLoader.cpp
+@@ -32,7 +32,7 @@
+ #include "Common/VR/VRVulkan.h"
+ #include "Common/File/FileUtil.h"
+ 
+-#if !PPSSPP_PLATFORM(WINDOWS) && !PPSSPP_PLATFORM(SWITCH)
++#if !PPSSPP_PLATFORM(WINDOWS) && !PPSSPP_PLATFORM(SWITCH) && !PPSSPP_PLATFORM(PS5)
+ #include <dlfcn.h>
+ #endif
+ 
+@@ -256,6 +256,28 @@ static VulkanLibraryHandle vulkanLibrary;
+ typedef HINSTANCE VulkanLibraryHandle;
+ static VulkanLibraryHandle vulkanLibrary;
+ #define dlsym(x, y) GetProcAddress(x, y)
++#elif PPSSPP_PLATFORM(PS5)
++// The driver (Mesa's RADV) is linked into the title, there's no loader and no library to open.
++extern "C" PFN_vkVoidFunction radv_GetInstanceProcAddr(VkInstance instance, const char *name);
++
++// Until there's an instance, only a stand-in. VulkanLoadInstanceFunctions replaces it.
++static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL NoDeviceProcAddr(VkDevice device, const char *name) {
++	return nullptr;
++}
++static PFN_vkVoidFunction RadvGlobalFunc(const char *name) {
++	if (!strcmp(name, "vkGetInstanceProcAddr"))
++		return (PFN_vkVoidFunction)&radv_GetInstanceProcAddr;
++	if (!strcmp(name, "vkGetDeviceProcAddr"))
++		return (PFN_vkVoidFunction)&NoDeviceProcAddr;
++	return radv_GetInstanceProcAddr(VK_NULL_HANDLE, name);
++}
++typedef void *VulkanLibraryHandle;
++static VulkanLibraryHandle vulkanLibrary;
++#define RTLD_NOW 0
++#define RTLD_LOCAL 0
++#define dlopen(name, flags) ((void *)&radv_GetInstanceProcAddr)
++#define dlclose(h)
++#define dlsym(lib, name) RadvGlobalFunc(name)
+ #else
+ typedef void *VulkanLibraryHandle;
+ static VulkanLibraryHandle vulkanLibrary;
+@@ -494,7 +516,12 @@ void VulkanSetNativeLibDir(std::string_view nativeLibDir) {
+ }
+ 
+ bool VulkanMayBeAvailable() {
+-#if PPSSPP_PLATFORM(IOS) && !defined(__LIBRETRO__)
++#if PPSSPP_PLATFORM(PS5)
++	// It's the only backend, and trying it out would take the display once more.
++	g_vulkanAvailabilityChecked = true;
++	g_vulkanMayBeAvailable = true;
++	return true;
++#elif PPSSPP_PLATFORM(IOS) && !defined(__LIBRETRO__)
+ 	// The app renders with Metal, and has no MoltenVK.
+ 	return false;
+ #elif PPSSPP_PLATFORM(IOS) && !PPSSPP_PLATFORM(IOS_SIMULATOR)
+@@ -788,6 +815,9 @@ bool VulkanLoadFromGetInstanceProcAddr(VkInstance instance, PFN_vkGetInstancePro
+ void VulkanLoadInstanceFunctions(VkInstance instance, const VulkanExtensions &enabledExtensions, uint32_t vulkanInstanceApiVersion) {
+ 	INFO_LOG(Log::G3D, "Loading Vulkan instance functions. Instance API version: %08x (%d.%d.%d)", vulkanInstanceApiVersion, VK_API_VERSION_MAJOR(vulkanInstanceApiVersion), VK_API_VERSION_MINOR(vulkanInstanceApiVersion), VK_API_VERSION_PATCH(vulkanInstanceApiVersion));
+ 	// OK, let's use the above functions to get the rest.
++#if PPSSPP_PLATFORM(PS5)
++	LOAD_INSTANCE_FUNC(instance, vkGetDeviceProcAddr);
++#endif
+ 	LOAD_INSTANCE_FUNC(instance, vkDestroyInstance);
+ 	LOAD_INSTANCE_FUNC(instance, vkEnumeratePhysicalDevices);
+ 	LOAD_INSTANCE_FUNC(instance, vkGetPhysicalDeviceFeatures);
+diff --git a/Common/MemArena.h b/Common/MemArena.h
+index 7b38410..9af678a 100644
+--- a/Common/MemArena.h
++++ b/Common/MemArena.h
+@@ -74,5 +74,10 @@ class MemArena {
+ 	// can be mapped between the views.
+ 	void *reserved_mem = nullptr;
+ 	size_t reserved_size = 0;
++#ifdef __PROSPERO__
++	// The block of direct memory the views show.
++	int64_t phys_ = -1;
++	size_t physSize_ = 0;
++#endif
+ #endif
+ };
+diff --git a/Common/MemArenaPosix.cpp b/Common/MemArenaPosix.cpp
+index 8db293a..36d7ba6 100644
+--- a/Common/MemArenaPosix.cpp
++++ b/Common/MemArenaPosix.cpp
+@@ -17,7 +17,7 @@
+ 
+ #include "ppsspp_config.h"
+ 
+-#if !defined(_WIN32) && !defined(ANDROID) && !defined(__APPLE__) && !PPSSPP_PLATFORM(SWITCH)
++#if !defined(_WIN32) && !defined(ANDROID) && !defined(__APPLE__) && !PPSSPP_PLATFORM(SWITCH) && !PPSSPP_PLATFORM(PS5)
+ 
+ #include <sys/mman.h>
+ #include <sys/stat.h>
+diff --git a/Common/MemoryUtil.cpp b/Common/MemoryUtil.cpp
+index f97979c..50844c6 100644
+--- a/Common/MemoryUtil.cpp
++++ b/Common/MemoryUtil.cpp
+@@ -17,7 +17,7 @@
+ 
+ #include "ppsspp_config.h"
+ 
+-#if !PPSSPP_PLATFORM(SWITCH)
++#if !PPSSPP_PLATFORM(SWITCH) && !PPSSPP_PLATFORM(PS5)
+ #include <cstring>
+ #include <cstdlib>
+ 
+diff --git a/Common/Render/Text/draw_text.cpp b/Common/Render/Text/draw_text.cpp
+index 64f0dfb..2769db4 100644
+--- a/Common/Render/Text/draw_text.cpp
++++ b/Common/Render/Text/draw_text.cpp
+@@ -28,6 +28,7 @@
+ #include "Common/Render/Text/draw_text_android.h"
+ #include "Common/Render/Text/draw_text_sdl.h"
+ #include "Common/Render/Text/draw_text_uwp.h"
++#include "Common/Render/Text/draw_text_freetype.h"
+ #include "Common/StringUtils.h"
+ #include "Common/OSVersion.h"
+ 
+@@ -412,6 +413,8 @@ TextDrawer *TextDrawer::Create(Draw::DrawContext *draw) {
+ 	drawer = new TextDrawerAndroid(draw);
+ #elif USE_SDL3_TTF
+ 	drawer = new TextDrawerSDL(draw);
++#elif defined(USE_FREETYPE_TEXT)
++	drawer = new TextDrawerFreeType(draw);
+ #endif
+ 	if (drawer && !drawer->IsReady()) {
+ 		delete drawer;
+@@ -433,10 +436,10 @@ static const FontDesc g_fontDescs[] = {
+ 	{FontFamily::SansSerif, FontStyleFlags::Bold, "Roboto Condensed", "Roboto_Condensed-Bold"},
+ 	{FontFamily::SansSerif, FontStyleFlags::Italic, "Roboto Condensed", "Roboto_Condensed-Italic"},
+ 	{FontFamily::SansSerif, FontStyleFlags::Light, "Roboto Condensed", "Roboto_Condensed-Light"},
+-	{FontFamily::SansSerifWide, FontStyleFlags::Default, "Roboto SemiCondensed", "Roboto_SemiCondensed-Regular"},
+-	{FontFamily::SansSerifWide, FontStyleFlags::Bold, "Roboto SemiCondensed", "Roboto_SemiCondensed-Bold"},
+-	{FontFamily::SansSerifWide, FontStyleFlags::Italic, "Roboto SemiCondensed", "Roboto_SemiCondensed-Italic"},
+-	{FontFamily::SansSerifWide, FontStyleFlags::Light, "Roboto SemiCondensed", "Roboto_SemiCondensed-Light"},
++	{FontFamily::SansSerifWide, FontStyleFlags::Default, "Inter", "Inter-Regular"},
++	{FontFamily::SansSerifWide, FontStyleFlags::Bold, "Inter", "Inter-SemiBold"},
++	{FontFamily::SansSerifWide, FontStyleFlags::Italic, "PromptFont", "promptfont"},
++	{FontFamily::SansSerifWide, FontStyleFlags::Light, "Inter", "Inter-Regular"},
+ 	{FontFamily::Fixed, FontStyleFlags::Default, "Inconsolata", "Inconsolata-Regular"},
+ };
+ 
+diff --git a/Common/UI/Context.cpp b/Common/UI/Context.cpp
+index be3a338..40fc7f9 100644
+--- a/Common/UI/Context.cpp
++++ b/Common/UI/Context.cpp
+@@ -1,3 +1,4 @@
++#include <string>
+ #include "ppsspp_config.h"
+ 
+ #include <algorithm>
+@@ -276,7 +277,21 @@ static FontID AtlasFontFromStyle(const FontStyle &style) {
+ 	return FontID("UBUNTU24");
+ }
+ 
++// This port goes by its own name, also in PPSSPP's texts and translations.
++static std::string_view OwnName(std::string_view str, std::string *storage) {
++	static constexpr std::string_view theirs = "PPSSPP", ours = "PS5SXP";
++	size_t at = str.find(theirs);
++	if (at == std::string_view::npos)
++		return str;
++	*storage = str;
++	for (; at != std::string::npos; at = storage->find(theirs, at + ours.size()))
++		storage->replace(at, theirs.size(), ours);
++	return *storage;
++}
++
+ void UIContext::MeasureText(const FontStyle &style, float scaleX, float scaleY, std::string_view str, float *x, float *y, int align) const {
++	std::string storage;
++	str = OwnName(str, &storage);
+ 	_dbg_assert_(str.data() != nullptr);
+ 	if (!textDrawer_ || (align & FLAG_DYNAMIC_ASCII)) {
+ 		float sizeFactor = (float)style.sizePts / 24.0f;
+@@ -288,6 +303,8 @@ void UIContext::MeasureText(const FontStyle &style, float scaleX, float scaleY,
+ }
+ 
+ void UIContext::MeasureTextRect(const FontStyle &style, float scaleX, float scaleY, std::string_view str, float maxWidth, float *x, float *y, int align) const {
++	std::string storage;
++	str = OwnName(str, &storage);
+ 	_dbg_assert_(str.data() != nullptr);
+ 	if (!textDrawer_ || (align & FLAG_DYNAMIC_ASCII)) {
+ 		float sizeFactor = (float)style.sizePts / 24.0f;
+@@ -299,6 +316,8 @@ void UIContext::MeasureTextRect(const FontStyle &style, float scaleX, float scal
+ }
+ 
+ void UIContext::DrawText(const FontStyle &style, std::string_view str, float x, float y, uint32_t color, int align) {
++	std::string storage;
++	str = OwnName(str, &storage);
+ 	_dbg_assert_(str.data() != nullptr);
+ 	if (!textDrawer_ || (align & FLAG_DYNAMIC_ASCII)) {
+ 		// Use the font texture if this font is in that texture instead.
+@@ -325,6 +344,8 @@ void UIContext::DrawTextShadow(const FontStyle &style, std::string_view str, flo
+ }
+ 
+ void UIContext::DrawTextRect(const FontStyle &style, std::string_view str, const Bounds &bounds, uint32_t color, int align) {
++	std::string storage;
++	str = OwnName(str, &storage);
+ 	if (!textDrawer_ || (align & FLAG_DYNAMIC_ASCII)) {
+ 		// Use the font texture if this font is in that texture instead.
+ 		bool useFontTexture = Draw()->GetFontAtlas()->getFont(AtlasFontFromStyle(style)) != nullptr;
+diff --git a/Common/UI/View.h b/Common/UI/View.h
+index 6d53b15..0d02fd4 100644
+--- a/Common/UI/View.h
++++ b/Common/UI/View.h
+@@ -581,6 +581,8 @@ class Clickable : public View {
+ 	// Outlines it, to point it out without the keyboard focus (which would turn on keyboard navigation).
+ 	void SetHighlighted(bool highlighted) { highlighted_ = highlighted; }
+ 	bool IsHighlighted() const { return highlighted_; }
++	// As if it was clicked, for the PS5SXP sheet.
++	void PerformClick() { ClickInternal(); }
+ 
+ 	Event OnClick;
+ 
+@@ -948,6 +950,10 @@ class AbstractChoiceWithValueDisplay : public Choice {
+ 	void SetPasswordDisplay() {
+ 		passwordMasking_ = true;
+ 	}
++	std::string CurrentValue() const {
++		bool shadow = false;
++		return DisplayedValueText(&shadow);
++	}
+ 
+ protected:
+ 	virtual std::string ValueText(bool *shadow) const = 0;
+diff --git a/Core/Config.cpp b/Core/Config.cpp
+index 39bb5fd..b000127 100644
+--- a/Core/Config.cpp
++++ b/Core/Config.cpp
+@@ -369,7 +369,7 @@ static constexpr ConfigSetting generalSettings[] = {
+ 	ConfigSetting("CurrentDirectory", SETTING(g_Config, currentDirectory), "", CfgFlag::DEFAULT),
+ 	ConfigSetting("ShowDebuggerOnLoad", SETTING(g_Config, bShowDebuggerOnLoad), false, CfgFlag::DEFAULT),
+ 	ConfigSetting("ShowImDebugger", SETTING(g_Config, bShowImDebugger), false, CfgFlag::DONT_SAVE),
+-	ConfigSetting("CheckForNewVersion", SETTING(g_Config, bCheckForNewVersion), true, CfgFlag::DEFAULT)
++	ConfigSetting("CheckForNewVersion", SETTING(g_Config, bCheckForNewVersion), false, CfgFlag::DEFAULT)
+ 		.Label(I18NCat::SYSTEM, "VersionCheck", "Check for new versions of PPSSPP").OnChanged(&OnCheckForNewVersionChanged),
+ #if PPSSPP_PLATFORM(WINDOWS) && PPSSPP_ARCH(X86)
+ 	ConfigSetting("Wow64WarningDismissed", SETTING(g_Config, bWow64WarningDismissed), false, CfgFlag::DEFAULT),
+@@ -490,7 +490,7 @@ static constexpr ConfigSetting generalSettings[] = {
+ 	ConfigSetting("ScreenRotation", SETTING(g_Config, iScreenRotation), ROTATION_AUTO, CfgFlag::DEFAULT),
+ #endif
+ 
+-	ConfigSetting("BackgroundAnimation", SETTING(g_Config, iBackgroundAnimation), (int)BackgroundAnimation::WAVE, CfgFlag::DEFAULT)
++	ConfigSetting("BackgroundAnimation", SETTING(g_Config, iBackgroundAnimation), (int)BackgroundAnimation::OFF, CfgFlag::DEFAULT)
+ 		.Label(I18NCat::SYSTEM, "UI background animation").Choices(backgroundAnimationNames),
+ 	ConfigSetting("TransparentBackground", SETTING(g_Config, bTransparentBackground), true, CfgFlag::DEFAULT)
+ 		.Label(I18NCat::SYSTEM, "Transparent UI background"),
+@@ -811,10 +811,10 @@ struct ConfigTranslator {
+ typedef ConfigTranslator<GPUBackend, GPUBackendToString, GPUBackendFromString> GPUBackendTranslator;
+ 
+ static std::string DefaultInfrastructureUsername() {
+-	// If the user has already picked a Nickname that satisfies the rules and is not "PPSSPP",
++	// If the user has already picked a Nickname that satisfies the rules and is not the default,
+ 	// let's use that.
+ 	// NOTE: This type of dependency means that network settings must be AFTER system settings in sections[].
+-	if (g_Config.sNickName != "PPSSPP" &&
++	if (g_Config.sNickName != "PS5SXP" &&
+ 		!g_Config.sNickName.empty() &&
+ 		g_Config.sNickName == SanitizeString(g_Config.sNickName, StringRestriction::AlphaNumDashUnderscore, 3, 16)) {
+ 		return g_Config.sNickName;
+@@ -936,7 +936,7 @@ static int DefaultAnalogAltSpeedPercent() {
+ 
+ static constexpr const char *externalDisplayNames[] = { "Show the game", "Mirror / Off" };
+ static constexpr const char *gpuBackendNames[] = { "OpenGL", "Direct3D 9", "Direct3D 11", "Vulkan", "Metal" };
+-static constexpr const char *internalResolutionNames[] = { "Auto (1:1)", "1x PSP", "2x PSP", "3x PSP", "4x PSP", "5x PSP", "6x PSP", "7x PSP", "8x PSP", "9x PSP", "10x PSP" };
++static constexpr const char *internalResolutionNames[] = { "Auto (1:1)", "1x PSP", "2x PSP", "3x PSP", "4x PSP", "5x PSP", "6x PSP", "7x PSP", "8x PSP", "9x PSP", "10x PSP", "11x PSP", "12x PSP" };
+ static constexpr const char *msaaLevelNames[] = { "Off", "2x", "4x", "8x", "16x" };
+ static constexpr const char *androidHwScaleNames[] = { "Native device resolution", "Same as Rendering resolution", "1x PSP", "2x PSP", "3x PSP", "4x PSP", "5x PSP" };
+ static constexpr const char *frameSkipNames[] = { "Off", "1", "2", "3", "4" };
+@@ -1539,7 +1539,7 @@ static constexpr ConfigSetting systemParamSettings[] = {
+ 		.Label(I18NCat::SYSTEM, "PSP Model").Choices(pSPModelNames),
+ 	ConfigSetting("PSPFirmwareVersion", SETTING(g_Config, iFirmwareVersion), PSP_DEFAULT_FIRMWARE, CfgFlag::PER_GAME | CfgFlag::REPORT),
+ 	ConfigSetting("SceRegCategoryVersion", SETTING(g_Config, iSceRegCategoryVersion), 1, CfgFlag::DEFAULT),
+-	ConfigSetting("NickName", SETTING(g_Config, sNickName), "PPSSPP", CfgFlag::PER_GAME),
++	ConfigSetting("NickName", SETTING(g_Config, sNickName), "PS5SXP", CfgFlag::PER_GAME),
+ 	ConfigSetting("MacAddress", SETTING(g_Config, sMACAddress), "", CfgFlag::PER_GAME),
+ 	ConfigSetting("GameLanguage", SETTING(g_Config, iLanguage), -1, CfgFlag::PER_GAME | CfgFlag::REPORT)
+ 		.Label(I18NCat::PSPSETTINGS, "Game language").Choices(gameLanguageNames, -1),
+@@ -1621,7 +1621,7 @@ static constexpr ConfigSetting upgradeSettings[] = {
+ };
+ 
+ static constexpr ConfigSetting themeSettings[] = {
+-	ConfigSetting("ThemeName", SETTING(g_Config, sThemeName), "Default", CfgFlag::DEFAULT),
++	ConfigSetting("ThemeName", SETTING(g_Config, sThemeName), "PS5SXP", CfgFlag::DEFAULT),
+ };
+ 
+ static constexpr ConfigSetting vrSettings[] = {
+@@ -2206,6 +2206,11 @@ void Config::PostLoadCleanup() {
+ 		touchControlsPortrait.ResetLayout();
+ 	}
+ 
++	// Ours by default, also where PPSSPP's was saved.
++	if (sNickName == "PPSSPP") {
++		sNickName = "PS5SXP";
++	}
++
+ 	// JIT_IR is the same core as JIT now that every native JIT is IR-based, and the settings no
+ 	// longer offer it.
+ 	if (iCpuCore == (int)CPUCore::JIT_IR) {
+diff --git a/Core/Instance.cpp b/Core/Instance.cpp
+index 67d2586..56c8623 100644
+--- a/Core/Instance.cpp
++++ b/Core/Instance.cpp
+@@ -18,7 +18,7 @@
+ #include "ppsspp_config.h"
+ #include "Core/Instance.h"
+ 
+-#if !PPSSPP_PLATFORM(WINDOWS) && !PPSSPP_PLATFORM(ANDROID) && !defined(__LIBRETRO__) && !PPSSPP_PLATFORM(SWITCH)
++#if !PPSSPP_PLATFORM(WINDOWS) && !PPSSPP_PLATFORM(ANDROID) && !defined(__LIBRETRO__) && !PPSSPP_PLATFORM(SWITCH) && !(PPSSPP_PLATFORM(PS5) || defined(PS5SXP_HOST))
+ #include <unistd.h>
+ #include <sys/types.h>
+ #include <sys/mman.h>
+@@ -56,7 +56,7 @@ static int hIDMapFile = -1;
+ static long BUF_SIZE = 4096;
+ #endif
+ 
+-#if !PPSSPP_PLATFORM(WINDOWS) && !PPSSPP_PLATFORM(ANDROID) && !defined(__LIBRETRO__) && !PPSSPP_PLATFORM(SWITCH)
++#if !PPSSPP_PLATFORM(WINDOWS) && !PPSSPP_PLATFORM(ANDROID) && !defined(__LIBRETRO__) && !PPSSPP_PLATFORM(SWITCH) && !(PPSSPP_PLATFORM(PS5) || defined(PS5SXP_HOST))
+ #if PPSSPP_PLATFORM(MAC) || PPSSPP_PLATFORM(IOS)
+ // flock() on shm fails with ENOTSUP on Darwin.
+ static sem_t *counterLock = SEM_FAILED;
+@@ -100,7 +100,7 @@ struct InstanceInfo {
+ 	int32_t pids[MAX_INSTANCE_IDS];
+ };
+ 
+-#if !PPSSPP_PLATFORM(WINDOWS) && !PPSSPP_PLATFORM(ANDROID) && !defined(__LIBRETRO__) && !PPSSPP_PLATFORM(SWITCH)
++#if !PPSSPP_PLATFORM(WINDOWS) && !PPSSPP_PLATFORM(ANDROID) && !defined(__LIBRETRO__) && !PPSSPP_PLATFORM(SWITCH) && !(PPSSPP_PLATFORM(PS5) || defined(PS5SXP_HOST))
+ #define HAS_INSTANCE_PIDS 1
+ #else
+ #define HAS_INSTANCE_PIDS 0
+@@ -157,7 +157,7 @@ static bool UpdateInstanceCounter(void (*callback)(volatile InstanceInfo *)) {
+ 	UnmapViewOfFile(buf);
+ 
+ 	return result;
+-#elif PPSSPP_PLATFORM(ANDROID) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH)
++#elif PPSSPP_PLATFORM(ANDROID) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH) || (PPSSPP_PLATFORM(PS5) || defined(PS5SXP_HOST))
+ 	// TODO: replace shm_open & shm_unlink with ashmem or android-shmem
+ 	return false;
+ #else
+@@ -224,7 +224,7 @@ void InitInstanceCounter() {
+ 		PPSSPP_ID = 1;
+ 		return;
+ 	}
+-#elif PPSSPP_PLATFORM(ANDROID) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH)
++#elif PPSSPP_PLATFORM(ANDROID) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH) || (PPSSPP_PLATFORM(PS5) || defined(PS5SXP_HOST))
+ 	// TODO : replace shm_open & shm_unlink with ashmem or android-shmem
+ #else
+ 	// Create shared memory object
+@@ -303,7 +303,7 @@ void ShutdownInstanceCounter() {
+ 		CloseHandle(mapLock);
+ 		mapLock = nullptr;
+ 	}
+-#elif PPSSPP_PLATFORM(ANDROID) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH)
++#elif PPSSPP_PLATFORM(ANDROID) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH) || (PPSSPP_PLATFORM(PS5) || defined(PS5SXP_HOST))
+ 	// Do nothing
+ #else
+ 	if (hIDMapFile >= 0) {
+@@ -355,7 +355,7 @@ bool InitInstanceSync(const std::string &path, int index, int count) {
+ 	if (syncMapping) {
+ 		mem = MapViewOfFile(syncMapping, FILE_MAP_ALL_ACCESS, 0, 0, INSTANCE_SYNC_FILE_SIZE);
+ 	}
+-#elif PPSSPP_PLATFORM(ANDROID) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH)
++#elif PPSSPP_PLATFORM(ANDROID) || defined(__LIBRETRO__) || PPSSPP_PLATFORM(SWITCH) || (PPSSPP_PLATFORM(PS5) || defined(PS5SXP_HOST))
+ 	// Not needed there: the instances run on a desktop.
+ #else
+ 	int fd = open(path.c_str(), O_RDWR);
+@@ -392,7 +392,7 @@ void ShutdownInstanceSync() {
+ 		syncSlots[syncIndex - 1].store(SYNC_LEFT);
+ #if PPSSPP_PLATFORM(WINDOWS)
+ 		UnmapViewOfFile(syncSlots);
+-#elif !PPSSPP_PLATFORM(ANDROID) && !defined(__LIBRETRO__) && !PPSSPP_PLATFORM(SWITCH)
++#elif !PPSSPP_PLATFORM(ANDROID) && !defined(__LIBRETRO__) && !PPSSPP_PLATFORM(SWITCH) && !(PPSSPP_PLATFORM(PS5) || defined(PS5SXP_HOST))
+ 		munmap(syncSlots, INSTANCE_SYNC_FILE_SIZE);
+ #endif
+ 		syncSlots = nullptr;
+diff --git a/Core/KeyMapDefaults.cpp b/Core/KeyMapDefaults.cpp
+index db649c8..a468c59 100644
+--- a/Core/KeyMapDefaults.cpp
++++ b/Core/KeyMapDefaults.cpp
+@@ -276,6 +276,33 @@ static const DefMappingStruct defaultPadMapAndroid[] = {
+ 	{VIRTKEY_AXIS_RIGHT_Y_MAX, JOYSTICK_AXIS_RZ, -1},
+ };
+ 
++#if PPSSPP_PLATFORM(PS5)
++// The codes are PS5Pad.cpp's. The touchpad's left half is Select and its right half the pause menu.
++static const DefMappingStruct defaultPadMap[] = {
++	{CTRL_CROSS          , NKCODE_BUTTON_2},
++	{CTRL_CIRCLE         , NKCODE_BUTTON_3},
++	{CTRL_SQUARE         , NKCODE_BUTTON_4},
++	{CTRL_TRIANGLE       , NKCODE_BUTTON_1},
++	{CTRL_UP             , NKCODE_DPAD_UP},
++	{CTRL_RIGHT          , NKCODE_DPAD_RIGHT},
++	{CTRL_DOWN           , NKCODE_DPAD_DOWN},
++	{CTRL_LEFT           , NKCODE_DPAD_LEFT},
++	{CTRL_START          , NKCODE_BUTTON_10},
++	{CTRL_SELECT         , NKCODE_BUTTON_9},
++	{CTRL_LTRIGGER       , NKCODE_BUTTON_6},
++	{CTRL_RTRIGGER       , NKCODE_BUTTON_5},
++	{VIRTKEY_AXIS_X_MIN, JOYSTICK_AXIS_X, -1},
++	{VIRTKEY_AXIS_X_MAX, JOYSTICK_AXIS_X, +1},
++	{VIRTKEY_AXIS_Y_MIN, JOYSTICK_AXIS_Y, +1},
++	{VIRTKEY_AXIS_Y_MAX, JOYSTICK_AXIS_Y, -1},
++	{VIRTKEY_AXIS_RIGHT_X_MIN, JOYSTICK_AXIS_Z, -1},
++	{VIRTKEY_AXIS_RIGHT_X_MAX, JOYSTICK_AXIS_Z, +1},
++	{VIRTKEY_AXIS_RIGHT_Y_MIN, JOYSTICK_AXIS_RZ, +1},
++	{VIRTKEY_AXIS_RIGHT_Y_MAX, JOYSTICK_AXIS_RZ, -1},
++	{VIRTKEY_PAUSE       , NKCODE_BACK},
++	{VIRTKEY_FASTFORWARD , JOYSTICK_AXIS_RTRIGGER, +1},
++};
++#else
+ static const DefMappingStruct defaultPadMap[] = {
+ 	{CTRL_CROSS          , NKCODE_BUTTON_2},
+ 	{CTRL_CIRCLE         , NKCODE_BUTTON_3},
+@@ -302,6 +329,7 @@ static const DefMappingStruct defaultPadMap[] = {
+ 	{VIRTKEY_PAUSE       , JOYSTICK_AXIS_LTRIGGER, +1},
+ 	{VIRTKEY_SPEED_ANALOG, JOYSTICK_AXIS_RTRIGGER, +1},
+ };
++#endif
+ 
+ static const DefMappingStruct defaultPadMapIOS[] = {
+ 	{CTRL_CROSS          , NKCODE_BUTTON_2},
+diff --git a/UI/Background.cpp b/UI/Background.cpp
+index bdc9011..43e9b4f 100644
+--- a/UI/Background.cpp
++++ b/UI/Background.cpp
+@@ -20,6 +20,7 @@
+ #include "Core/System.h"
+ #include "Core/Util/RecentFiles.h"
+ #include "UI/Background.h"
++#include "UI/SXUI.h"
+ #include "UI/GameInfoCache.h"
+ 
+ 
+@@ -278,7 +279,7 @@ class BouncingIconAnimation : public Animation {
+ 		// Draw the image.
+ 		float xpos = xbase + dc.GetBounds().x;
+ 		float ypos = ybase + dc.GetBounds().y;
+-		ImageID icon = !color_ix && System_GetPropertyBool(SYSPROP_APP_GOLD) ? ImageID("I_ICON_GOLD") : ImageID("I_ICON");
++		ImageID icon = ImageID("I_PSP");
+ 		ui_draw2d.DrawImage(icon, xpos, ypos, scale, COLORS[color_ix], ALIGN_CENTER);
+ 		dc.Flush();
+ 
+@@ -429,11 +430,7 @@ void DrawBackground(UIContext &dc, float alpha, Lin::Vec3 focus) {
+ 		dc.Flush();
+ 		dc.RebindTexture();
+ 	} else {
+-		// I_BG original color: 0xFF754D24
+-		ImageID img = ImageID("I_BG");
+-		dc.Begin();
+-		dc.Draw()->DrawImageStretch(img, dc.GetBounds(), bgColor & dc.GetTheme().backgroundColor);
+-		dc.Flush();
++		SX::DrawBackdrop(dc, alpha);
+ 	}
+ 
+ #if PPSSPP_PLATFORM(IOS)
+diff --git a/UI/CMakeLists.txt b/UI/CMakeLists.txt
+index 2d86374..6a01c08 100644
+--- a/UI/CMakeLists.txt
++++ b/UI/CMakeLists.txt
+@@ -67,6 +67,18 @@ list(APPEND UISource
+ 	MiscViews.cpp
+ 	PauseScreen.h
+ 	PauseScreen.cpp
++	SXCovers.cpp
++	SXCovers.h
++	SXIntro.cpp
++	SXIntro.h
++	SXPages.cpp
++	SXPages.h
++	SXScreens.cpp
++	SXScreens.h
++	SXUI.cpp
++	SXUI.h
++	SXUpdate.cpp
++	SXUpdate.h
+ 	SimpleDialogScreen.h
+ 	SimpleDialogScreen.cpp
+ 	TabbedDialogScreen.h
+@@ -161,4 +173,7 @@ list(APPEND UISource
+ # to be defined before this add_subdirectory() call rather than in here.
+ add_library(ppsspp_ui STATIC ${UISource})
+ target_link_libraries(ppsspp_ui Common Core)
++if(TARGET sxhttps)
++	target_link_libraries(ppsspp_ui sxhttps)
++endif()
+ setup_target_project(ppsspp_ui UI)
+diff --git a/UI/EmuScreen.cpp b/UI/EmuScreen.cpp
+index 390cd43..96e928a 100644
+--- a/UI/EmuScreen.cpp
++++ b/UI/EmuScreen.cpp
+@@ -79,6 +79,7 @@ using namespace std::placeholders;
+ #include "Core/HLE/__sceAudio.h"
+ #include "Core/HW/Display.h"
+ 
++#include "UI/SXScreens.h"
+ #include "UI/BackgroundAudio.h"
+ #include "UI/GamepadEmu.h"
+ #include "UI/PauseScreen.h"
+@@ -206,7 +207,7 @@ bool EmuScreen::bootAllowStorage(const Path &filename) {
+ 
+ 	case PERMISSION_STATUS_DENIED:
+ 		if (!bootPending_) {
+-			screenManager()->switchScreen(new MainScreen());
++			screenManager()->switchScreen(new SX::ShelfScreen());
+ 		}
+ 		return false;
+ 
+@@ -315,7 +316,7 @@ void EmuScreen::ProcessGameBoot(const Path &filename) {
+ 		case CloudFileState::Cancelled:
+ 			waitedForCloudDownload_ = false;
+ 			bootPending_ = false;
+-			screenManager()->switchScreen(new MainScreen());
++			screenManager()->switchScreen(new SX::ShelfScreen());
+ 			return;
+ 		case CloudFileState::Local:
+ 			if (waitedForCloudDownload_) {
+@@ -500,7 +501,7 @@ void EmuScreen::bootComplete() {
+ 
+ #ifndef MOBILE_DEVICE
+ 	if (g_Config.bFirstRun) {
+-		g_OSD.Show(OSDType::MESSAGE_INFO, sc->T("PressESC", "Press ESC to open the pause menu"));
++		g_OSD.Show(OSDType::MESSAGE_INFO, "The right half of the touchpad opens the menu.");
+ 	}
+ #endif
+ 
+@@ -657,7 +658,7 @@ void EmuScreen::sendMessage(UIMessage message, const char *value) {
+ 	// External commands, like from the Windows UI.
+ 	// This happens on the main thread.
+ 	if (message == UIMessage::REQUEST_GAME_PAUSE && screenManager()->topScreen() == this) {
+-		screenManager()->push(new GamePauseScreen(gamePath_, bootPending_));
++		screenManager()->push(new SX::PauseMenu(gamePath_, bootPending_));
+ 	} else if (message == UIMessage::REQUEST_GAME_STOP && value && !strcmp(value, "confirm")) {
+ 		// From a menu or shortcut (like Ctrl+W): ask the way the pause screen's Exit does.
+ 		if (!bootPending_) {
+@@ -702,7 +703,7 @@ void EmuScreen::sendMessage(UIMessage message, const char *value) {
+ 		if (!PSP_InitStart(PSP_CoreParameter())) {
+ 			bootPending_ = false;
+ 			WARN_LOG(Log::Loader, "Error resetting");
+-			screenManager()->switchScreen(new MainScreen());
++			screenManager()->switchScreen(new SX::ShelfScreen());
+ 			return;
+ 		}
+ 	} else if (message == UIMessage::REQUEST_GAME_BOOT) {
+@@ -804,7 +805,7 @@ void EmuScreen::sendMessage(UIMessage message, const char *value) {
+ 			// A TV has no built-in back button, so this is the fallback way to get into the menu.
+ 			// Don't do it on the first resume though, in case we launch directly into emuscreen, like from a frontend - see #18926
+ 			if (!equals(value, "first")) {
+-				screenManager()->push(new GamePauseScreen(gamePath_, bootPending_));
++				screenManager()->push(new SX::PauseMenu(gamePath_, bootPending_));
+ 			}
+ 		}
+ 	} else if (message == UIMessage::REQUEST_PLAY_SOUND) {
+@@ -1749,7 +1750,7 @@ void EmuScreen::update() {
+ 
+ 	if (pauseTrigger_) {
+ 		pauseTrigger_ = false;
+-		screenManager()->push(new GamePauseScreen(gamePath_, bootPending_));
++		screenManager()->push(new SX::PauseMenu(gamePath_, bootPending_));
+ 	}
+ 
+ 	if (!PSP_IsInited())
+@@ -1810,7 +1811,7 @@ bool EmuScreen::checkPowerDown() {
+ 
+ void EmuScreen::leaveGame() {
+ 	// Switch screens even when exiting, so the game gets shut down the usual way.
+-	screenManager()->switchScreen(new MainScreen());
++	screenManager()->switchScreen(new SX::ShelfScreen());
+ 	if (g_Config.bPauseMenuExitsEmulator) {
+ 		INFO_LOG(Log::System, "Game ended, exiting (--pause-menu-exit)");
+ 		System_ExitApp();
+@@ -2137,7 +2138,7 @@ ScreenRenderFlags EmuScreen::RunEmulation(bool skipBufferEffects) {
+ 			if (!PSP_InitStart(PSP_CoreParameter())) {
+ 				bootPending_ = false;
+ 				WARN_LOG(Log::Loader, "Error resetting");
+-				screenManager()->switchScreen(new MainScreen());
++				screenManager()->switchScreen(new SX::ShelfScreen());
+ 			}
+ 			return flags;
+ 		}
+diff --git a/UI/GPUDriverTestScreen.cpp b/UI/GPUDriverTestScreen.cpp
+index e632698..cf0a95c 100644
+--- a/UI/GPUDriverTestScreen.cpp
++++ b/UI/GPUDriverTestScreen.cpp
+@@ -610,7 +610,7 @@ void GPUDriverTestScreen::ShaderTest(UIContext &dc) {
+ 	dc.BeginPipeline(flatShadingPipeline_, samplerNearest_);
+ 	// There is a "provoking vertex" difference here between GL and Vulkan when using flat shading. One gets one color, one gets the other.
+ 	// However, we now use the VK_EXT_provoking_vertex extension to make it match up (and match with the PSP).
+-	dc.DrawImageVGradient(ImageID("I_ICON"), 0xFFFFFFFF, 0xFF808080, bounds);
++	dc.DrawImageVGradient(ImageID("I_PSP"), 0xFFFFFFFF, 0xFF808080, bounds);
+ 	dc.Flush();
+ 
+ 	y += 120;
+diff --git a/UI/MainScreen.cpp b/UI/MainScreen.cpp
+index 7ed0c2c..2fbbb8d 100644
+--- a/UI/MainScreen.cpp
++++ b/UI/MainScreen.cpp
+@@ -39,6 +39,7 @@
+ #include "UI/BackgroundAudio.h"
+ #include "UI/EmuScreen.h"
+ #include "UI/MainScreen.h"
++#include "UI/SXScreens.h"
+ #include "UI/GamePacker.h"
+ #include "UI/GameScreen.h"
+ #include "UI/GameInfoCache.h"
+@@ -395,7 +396,7 @@ void MainScreen::CreateMainButtons(UI::LinearLayout *parent, bool portrait) {
+ 	using namespace UI;
+ 	auto mm = GetI18NCategory(I18NCat::MAINMENU);
+ 	auto di = GetI18NCategory(I18NCat::DIALOG);
+-	const bool showGold = System_GetPropertyInt(SYSPROP_DEVICE_TYPE) != DEVICE_TYPE_VR;
++	const bool showGold = false;  // A console title can't open the store's page.
+ 	// Previously we hid the gold button when you already had gold, by setting showGold to this:
+ 	// !System_GetPropertyBool(SYSPROP_APP_GOLD) && (System_GetPropertyInt(SYSPROP_DEVICE_TYPE) != DEVICE_TYPE_VR);
+ 
+@@ -406,7 +407,6 @@ void MainScreen::CreateMainButtons(UI::LinearLayout *parent, bool portrait) {
+ 			parent->Add(new Choice(ImageID("I_FOLDER_OPEN"), new LinearLayoutParams()))->OnClick.Handle(this, &MainScreen::OnLoadFile);
+ 		}
+ 		parent->Add(new Choice(ImageID("I_GEAR"), new LinearLayoutParams()))->OnClick.Handle(this, &MainScreen::OnGameSettings);
+-		parent->Add(new Choice(ImageID("I_INFO"), new LinearLayoutParams()))->OnClick.Handle(this, &MainScreen::OnCredits);
+ 		if (showGold) {
+ 			Choice *gold = parent->Add(new Choice(ImageID("I_ICON_GOLD"), new LinearLayoutParams()));
+ 			gold->OnClick.Add([this](UI::EventParams &) {
+@@ -429,8 +429,6 @@ void MainScreen::CreateMainButtons(UI::LinearLayout *parent, bool portrait) {
+ 			mainButtons->Add(new Choice(mm->T("Load", "Load...")))->OnClick.Handle(this, &MainScreen::OnLoadFile);
+ 		}
+ 		mainButtons->Add(new Choice(mm->T("Game Settings", "Settings")))->OnClick.Handle(this, &MainScreen::OnGameSettings);
+-		mainButtons->Add(new Choice(mm->T("About PPSSPP")))->OnClick.Handle(this, &MainScreen::OnCredits);
+-		mainButtons->Add(new Choice(mm->T("www.ppsspp.org")))->OnClick.Handle(this, &MainScreen::OnPPSSPPOrg);
+ 
+ 		if (showGold) {
+ 			Choice *gold = mainButtons->Add(new Choice(System_GetPropertyBool(SYSPROP_APP_GOLD) ? std::string_view("PPSSPP Gold") : mm->T("Buy PPSSPP Gold")));
+@@ -573,7 +571,7 @@ void MainScreen::CreateViews() {
+ 	if (vertical) {
+ 		LinearLayout *header = new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT, Margins(0, 24, 0, 24)));
+ 		header->SetSpacing(4.0f);
+-		header->Add(new LogoView(true, new LinearLayoutParams(1.0f)));
++		header->Add(new Spacer(new LinearLayoutParams(1.0f)));
+ 
+ 		LinearLayout *buttonGroup = new LinearLayout(ORIENT_HORIZONTAL, new LinearLayoutParams(WRAP_CONTENT, WRAP_CONTENT, 1.0f, UI::Gravity::G_VCENTER));
+ 
+@@ -596,7 +594,7 @@ void MainScreen::CreateViews() {
+ 		ViewGroup *rightColumn = new ScrollView(ORIENT_VERTICAL, new LinearLayoutParams(320, FILL_PARENT, actionMenuMargins));
+ 		LinearLayout *rightColumnItems = new LinearLayout(ORIENT_VERTICAL, new LinearLayoutParams(FILL_PARENT, WRAP_CONTENT));
+ 		rightColumnItems->SetSpacing(0.0f);
+-		ViewGroup *logo = new LogoView(false, new LinearLayoutParams(FILL_PARENT, 80.0f));
++		ViewGroup *logo = new AnchorLayout(new LinearLayoutParams(FILL_PARENT, 12.0f));  // No logo in this port.
+ 
+ 		if (System_GetPropertyInt(SYSPROP_DEVICE_TYPE) == DEVICE_TYPE_DESKTOP) {
+ 			auto gr = GetI18NCategory(I18NCat::GRAPHICS);
+@@ -702,6 +700,12 @@ bool MainScreen::key(const KeyInput &key) {
+ 		return true;
+ 	}
+ 
++	// This screen is the file browser. The shelf is what it was opened from.
++	if ((key.flags & KeyInputFlags::DOWN) && !(key.flags & KeyInputFlags::IS_REPEAT) && UI::IsEscapeKey(key)) {
++		screenManager()->switchScreen(new SX::ShelfScreen());
++		return true;
++	}
++
+ 	// This is not a DialogScreen so we have to implement behavior here too.
+ 	// However we add a small safety hatch by checking for gamepad, and for now we only allow this behavior
+ 	// on Android. Might reconsider for other platforms.
+@@ -822,6 +826,8 @@ void MainScreen::OnLoadFile(UI::EventParams &e) {
+ }
+ 
+ void MainScreen::DrawBackground(UIContext &dc) {
++	// PS5SXP: the background stays the same whichever game is highlighted.
++	highlightedBackgrounds_.clear();
+ 	if (highlightedBackgrounds_.empty()) {
+ 		return;
+ 	}
+diff --git a/UI/MemStickScreen.cpp b/UI/MemStickScreen.cpp
+index 4a6ed49..2fede16 100644
+--- a/UI/MemStickScreen.cpp
++++ b/UI/MemStickScreen.cpp
+@@ -50,6 +50,7 @@
+ #include "Core/Config.h"
+ #include "Core/Util/MemStick.h"
+ 
++#include "UI/SXScreens.h"
+ #include "UI/MemStickScreen.h"
+ #include "UI/MainScreen.h"
+ #include "UI/BaseScreens.h"
+@@ -423,7 +424,7 @@ void MemStickScreen::UseInternalStorage(UI::EventParams &params) {
+ 			return;
+ 		}
+ 		// Don't have a confirmation dialog that would otherwise do it for us, need to just switch directly to the main screen.
+-		screenManager()->switchScreen(new MainScreen());
++		screenManager()->switchScreen(new SX::ShelfScreen());
+ 	} else if (pendingMemStickFolder != g_Config.memStickDirectory) {
+ 		// Always ask for confirmation when called from the UI. Likely there's already some data.
+ 		screenManager()->push(new ConfirmMemstickMoveScreen(pendingMemStickFolder, false));
+@@ -882,7 +883,7 @@ void ConfirmMemstickMoveScreen::FinishFolderMove() {
+ 		if (g_Config.Save("MemstickPathChanged")) {
+ 			INFO_LOG(Log::System, "Initial setup succeeded. Switching to main screen!");
+ 			// TriggerFinish(DialogResult::DR_OK);
+-			screenManager()->switchScreen(new MainScreen());
++			screenManager()->switchScreen(new SX::ShelfScreen());
+ 		} else {
+ 			INFO_LOG(Log::System, "Initial setup failed.");
+ 			error_ = ms->T("Failed to save config");
+diff --git a/UI/MiscScreens.cpp b/UI/MiscScreens.cpp
+index b888304..cd4700b 100644
+--- a/UI/MiscScreens.cpp
++++ b/UI/MiscScreens.cpp
+@@ -58,6 +58,7 @@
+ #include "UI/FirmwareScreen.h"
+ #include "UI/GameSettingsScreen.h"
+ #include "UI/MainScreen.h"
++#include "UI/SXScreens.h"
+ #include "UI/MiscScreens.h"
+ #include "UI/MemStickScreen.h"
+ #include "UI/MiscViews.h"
+@@ -392,7 +393,7 @@ void LogoScreen::Next() {
+ 			if (!gamePath.empty()) {
+ 				screenManager()->switchScreen(new EmuScreen(gamePath, boot_mountIso));
+ 			} else {
+-				screenManager()->switchScreen(new MainScreen());
++				screenManager()->switchScreen(new SX::ShelfScreen());
+ 			}
+ 			screenManager()->push(new GameSettingsScreen(gamePath));
+ 			break;
+@@ -404,14 +405,14 @@ void LogoScreen::Next() {
+ 			if (boot_filename.size()) {
+ 				screenManager()->switchScreen(new EmuScreen(gamePath, boot_mountIso));
+ 			} else {
+-				screenManager()->switchScreen(new MainScreen());
++				screenManager()->switchScreen(new SX::ShelfScreen());
+ 			}
+ 			break;
+ 		}
+ 	}
+ }
+ 
+-const float logoScreenSeconds = 2.5f;
++const float logoScreenSeconds = 0.0f;  // No intro in this port: straight on.
+ 
+ LogoScreen::LogoScreen(AfterLogoScreen afterLogoScreen)
+ 	: afterLogoScreen_(afterLogoScreen) {
+@@ -451,87 +452,6 @@ bool LogoScreen::touch(const TouchInput &touch) {
+ }
+ 
+ void LogoScreen::DrawForeground(UIContext &dc) {
+-	using namespace Draw;
+-
+-	const Bounds &bounds = GetLayoutBounds(dc);
+-
+-	dc.Begin();
+-
+-	float t = (float)sinceStart_ / (logoScreenSeconds / 3.0f);
+-
+-	float alpha = t;
+-	if (t > 1.0f)
+-		alpha = 1.0f;
+-	float alphaText = alpha;
+-	if (t > 2.0f)
+-		alphaText = 3.0f - t;
+-	uint32_t textColor = colorAlpha(dc.GetTheme().infoStyle.fgColor, alphaText);
+-
+-	// TEMPORARY: Round rect test. Fixed seed so they stay put between frames.
+-	if (false) {
+-		uint32_t seed = 12345;
+-		auto rnd = [&seed]() {
+-			seed = seed * 1664525 + 1013904223;
+-			return (float)(seed >> 8) * (1.0f / 16777216.0f);
+-		};
+-		for (int i = 0; i < 24; i++) {
+-			const float w = 20.0f + rnd() * 200.0f;
+-			const float h = 20.0f + rnd() * 120.0f;
+-			const float x = bounds.x + rnd() * (bounds.w - w);
+-			const float y = bounds.y + rnd() * (bounds.h - h);
+-			const float radius = 2.0f + rnd() * 20.0f;
+-			const RoundRectStyle style = (RoundRectStyle)(int)(rnd() * (float)RoundRectStyle::COUNT);
+-			const uint32_t color = 0x80000000 | ((uint32_t)(rnd() * 16777215.0f) & 0xFFFFFF);
+-			const RoundCorners corners = (RoundCorners)(int)(rnd() * 16.0f);
+-			dc.Draw()->DrawRoundRect(x, y, x + w, y + h, radius, color, style, corners);
+-		}
+-		// Every precomputed corner at its native size, one row per corner combination.
+-		const RoundCorners combos[] = { RoundCorners::All, RoundCorners::Top, RoundCorners::Left, RoundCorners::TopLeft | RoundCorners::BottomRight, RoundCorners::None };
+-		for (int c = 0; c < (int)std::size(combos); c++) {
+-			for (int r = 0; r < ROUND_RECT_RADIUS_COUNT; r++) {
+-				for (int s = 0; s < (int)RoundRectStyle::COUNT; s++) {
+-					const float x = bounds.x + 10.0f + (r * (int)RoundRectStyle::COUNT + s) * 75.0f;
+-					const float y = bounds.y + 10.0f + c * 80.0f;
+-					dc.Draw()->DrawRoundRect(x, y, x + 70.0f, y + 70.0f, ROUND_RECT_RADII[r], 0xFFFFFFFF, (RoundRectStyle)s, combos[c]);
+-				}
+-			}
+-		}
+-	}
+-
+-	auto cr = GetI18NCategory(I18NCat::PSPCREDITS);
+-	auto gr = GetI18NCategory(I18NCat::GRAPHICS);
+-	char temp[256];
+-
+-	const float startY = bounds.centerY() - 70;
+-
+-	// Manually formatting UTF-8 is fun.  \xXX doesn't work everywhere.
+-	snprintf(temp, sizeof(temp), "%s Henrik Rydg%c%crd", cr->T_cstr("created", "Created by"), 0xC3, 0xA5);
+-	if (System_GetPropertyBool(SYSPROP_APP_GOLD)) {
+-		UI::DrawIconShine(dc, Bounds::FromCenter(bounds.centerX() - 125, startY, 60.0f), 0.7f, true);
+-		dc.Draw()->DrawImage(ImageID("I_ICON_GOLD"), bounds.centerX() - 125, startY, 1.2f, 0xFFFFFFFF, ALIGN_CENTER);
+-	} else {
+-		dc.Draw()->DrawImage(ImageID("I_ICON"), bounds.centerX() - 125, startY, 1.2f, 0xFFFFFFFF, ALIGN_CENTER);
+-	}
+-	dc.Draw()->DrawImage(ImageID("I_LOGO"), bounds.centerX() + 45, startY, 1.5f, 0xFFFFFFFF, ALIGN_CENTER);
+-	//dc.Draw()->DrawTextShadow(UBUNTU48, "PPSSPP", bounds.w / 2, bounds.h / 2 - 30, textColor, ALIGN_CENTER);
+-	dc.SetFontScale(1.0f, 1.0f);
+-	dc.DrawText(dc.GetTheme().uiFont, temp, bounds.centerX(), startY + 70, textColor, ALIGN_CENTER);
+-	dc.DrawText(dc.GetTheme().uiFont, cr->T_cstr("license", "Free Software under GPL 2.0+"), bounds.centerX(), startY + 110, textColor, ALIGN_CENTER);
+-
+-	dc.DrawText(dc.GetTheme().uiFont, "www.ppsspp.org", bounds.centerX(), startY + 160, textColor, ALIGN_CENTER);
+-
+-#if !PPSSPP_PLATFORM(UWP) || defined(_DEBUG)
+-	// Draw the graphics API, except on UWP where it's always D3D11
+-	std::string apiName(gr->T(screenManager()->getDrawContext()->GetInfoString(InfoField::APINAME)));
+-#ifdef _DEBUG
+-	apiName += ", debug build ";
+-	// Add some emoji for testing.
+-	apiName += CodepointToUTF8(0x1F41B) + CodepointToUTF8(0x1F41C) + CodepointToUTF8(0x1F914);
+-#endif
+-	dc.DrawText(dc.GetTheme().uiFont, apiName, bounds.centerX(), startY + 200, textColor, ALIGN_CENTER);
+-#endif
+-
+-	dc.Flush();
+ }
+ 
+ class CreditsScroller : public UI::View {
+diff --git a/UI/NativeApp.cpp b/UI/NativeApp.cpp
+index 281ae09..35ff94a 100644
+--- a/UI/NativeApp.cpp
++++ b/UI/NativeApp.cpp
+@@ -135,6 +135,7 @@
+ 
+ #include "GPU/GPUCommon.h"
+ #include "GPU/Common/PresentationCommon.h"
++#include "UI/SXScreens.h"
+ #include "UI/ImDebugger/ImDebugger.h"
+ #include "UI/AudioCommon.h"
+ #include "UI/Background.h"
+@@ -524,7 +525,7 @@ Path boot_mountIso;
+ 
+ // This is called before NativeInit so we do a little bit of initialization here.
+ void NativeGetAppInfo(std::string *app_dir_name, std::string *app_nice_name, bool *landscape, std::string *version) {
+-	*app_nice_name = "PPSSPP";
++	*app_nice_name = "PS5SXP";
+ 	*app_dir_name = "ppsspp";
+ 	*landscape = true;
+ 	*version = PPSSPP_GIT_VERSION;
+@@ -697,7 +698,10 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
+ #if defined(ASSETS_DIR)
+ 	g_VFS.Register("", new DirectoryReader(Path(ASSETS_DIR)));
+ #endif
+-#if !defined(MOBILE_DEVICE) && !defined(_WIN32) && !PPSSPP_PLATFORM(SWITCH)
++#if PPSSPP_PLATFORM(PS5)
++	// PS5Main.cpp found the folder.
++	g_VFS.Register("", new DirectoryReader(Path(external_dir)));
++#elif !defined(MOBILE_DEVICE) && !defined(_WIN32) && !PPSSPP_PLATFORM(SWITCH)
+ 	g_VFS.Register("", new DirectoryReader(File::GetExeDirectory() / "assets"));
+ 	g_VFS.Register("", new DirectoryReader(File::GetExeDirectory()));
+ 	g_VFS.Register("", new DirectoryReader(Path("/usr/local/share/ppsspp/assets")));
+@@ -801,6 +805,9 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
+ 	g_Config.memStickDirectory = DarwinFileSystemServices::appropriateMemoryStickDirectoryToUse();
+ #elif PPSSPP_PLATFORM(SWITCH)
+ 	g_Config.memStickDirectory = g_Config.internalDataDirectory / "config/ppsspp";
++#elif PPSSPP_PLATFORM(PS5)
++	g_Config.memStickDirectory = g_Config.internalDataDirectory;
++	g_Config.defaultCurrentDirectory = g_Config.internalDataDirectory / "games";
+ #elif PPSSPP_PLATFORM(WINDOWS)
+ 	// ...
+ #else
+@@ -1006,47 +1013,47 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
+ 	} else if (cmdLineOptions.startScreen.has_value()) {
+ 		// Launch into specified start screen. This is useful for testing UI, more screens can be easily added here.
+ 		if (equals(cmdLineOptions.startScreen.value(), "touchscreentest")) {
+-			g_screenManager->switchScreen(new MainScreen());
++			g_screenManager->switchScreen(new SX::ShelfScreen());
+ 			g_screenManager->push(new TouchTestScreen(Path()));
+ 		} else if (equals(cmdLineOptions.startScreen.value(), "colortest")) {
+-			g_screenManager->switchScreen(new MainScreen());
++			g_screenManager->switchScreen(new SX::ShelfScreen());
+ 			g_screenManager->push(new ColorTestScreen());
+ 		} else if (equals(cmdLineOptions.startScreen.value(), "gamesettings")) {
+ 			if (skipLogo && boot_filename.empty()) {
+-				g_screenManager->switchScreen(new MainScreen());
++				g_screenManager->switchScreen(new SX::ShelfScreen());
+ 				g_screenManager->push(new GameSettingsScreen(Path()));
+ 			} else {
+ 				g_screenManager->switchScreen(new LogoScreen(AfterLogoScreen::TO_GAME_SETTINGS));
+ 			}
+ 		} else if (equals(cmdLineOptions.startScreen.value(), "developertools")) {
+-			g_screenManager->switchScreen(new MainScreen());
++			g_screenManager->switchScreen(new SX::ShelfScreen());
+ 			GameSettingsScreen *settings = new GameSettingsScreen(Path());
+ 			settings->OpenDeveloperTools();
+ 			g_screenManager->push(settings);
+ 		} else if (equals(cmdLineOptions.startScreen.value(), "firmware")) {
+-			g_screenManager->switchScreen(new MainScreen());
++			g_screenManager->switchScreen(new SX::ShelfScreen());
+ 			g_screenManager->push(new FirmwareScreen(Path()));
+ 		} else if (equals(cmdLineOptions.startScreen.value(), "memsticksetup")) {
+-			g_screenManager->switchScreen(new MainScreen());
++			g_screenManager->switchScreen(new SX::ShelfScreen());
+ 			g_screenManager->push(new MemStickScreen(true));
+ 		} else if (equals(cmdLineOptions.startScreen.value(), "memstick")) {
+ 			// As opened from the settings, to move an existing memory stick.
+-			g_screenManager->switchScreen(new MainScreen());
++			g_screenManager->switchScreen(new SX::ShelfScreen());
+ 			g_screenManager->push(new MemStickScreen(false));
+ 		} else if (equals(cmdLineOptions.startScreen.value(), "storagetest")) {
+-			g_screenManager->switchScreen(new MainScreen());
++			g_screenManager->switchScreen(new SX::ShelfScreen());
+ 			g_screenManager->push(new StorageTestScreen());
+ 		} else if (equals(cmdLineOptions.startScreen.value(), "credits")) {
+-			g_screenManager->switchScreen(new MainScreen());
++			g_screenManager->switchScreen(new SX::ShelfScreen());
+ 			g_screenManager->push(new CreditsScreen());
+ 		} else if (equals(cmdLineOptions.startScreen.value(), "driver")) {
+-			g_screenManager->switchScreen(new MainScreen());
++			g_screenManager->switchScreen(new SX::ShelfScreen());
+ 			g_screenManager->push(new DriverManagerScreen(Path()));
+ 		} else if (equals(cmdLineOptions.startScreen.value(), "visualmapping")) {
+-			g_screenManager->switchScreen(new MainScreen());
++			g_screenManager->switchScreen(new SX::ShelfScreen());
+ 			g_screenManager->push(new VisualMappingScreen(Path()));
+ 		} else if (equals(cmdLineOptions.startScreen.value(), "store")) {
+-			g_screenManager->switchScreen(new MainScreen());
++			g_screenManager->switchScreen(new SX::ShelfScreen());
+ 			g_screenManager->push(new StoreScreen());
+ 		} else {
+ 			WARN_LOG(Log::System, "Unknown start screen '%s'", cmdLineOptions.startScreen.value().c_str());
+@@ -1054,14 +1061,14 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
+ 		}
+ 	} else if (noVSHToBoot && boot_filename.empty()) {
+ 		INFO_LOG(Log::System, "--vsh: No bootable XMB installed, opening the firmware screen");
+-		g_screenManager->switchScreen(new MainScreen());
++		g_screenManager->switchScreen(new SX::ShelfScreen());
+ 		g_screenManager->push(new FirmwareScreen(Path()));
+ 	} else if (skipLogo && IsInstallableArchive(boot_filename)) {
+ 		// Not something to boot. Open its install screen over the main screen, like the game browser does.
+ 		INFO_LOG(Log::System, "Opening install screen for '%s'", boot_filename.c_str());
+ 		const Path archive = boot_filename;
+ 		boot_filename.clear();
+-		g_screenManager->switchScreen(new MainScreen());
++		g_screenManager->switchScreen(new SX::ShelfScreen());
+ 		if (archive.GetFileExtension() == ".pkg") {
+ 			g_screenManager->push(new InstallPkgScreen(archive));
+ 		} else {
+@@ -1073,7 +1080,7 @@ void NativeInit(int argc, const char *argv[], const CommandLineOptions &cmdLineO
+ 	} else if (!skipLogo) {
+ 		g_screenManager->switchScreen(new LogoScreen(AfterLogoScreen::DEFAULT));
+ 	} else {
+-		g_screenManager->switchScreen(new MainScreen());
++		g_screenManager->switchScreen(new SX::ShelfScreen());
+ 	}
+ 
+ 	g_screenManager->SetBackgroundOverlayScreens(new BackgroundScreen(), new OSDOverlayScreen());
+diff --git a/UI/PauseScreen.h b/UI/PauseScreen.h
+index e4e61d0..476302b 100644
+--- a/UI/PauseScreen.h
++++ b/UI/PauseScreen.h
+@@ -54,7 +54,7 @@ class GamePauseScreen : public UIBaseDialogScreen, protected ControlListener {
+ 	bool ReserveHiddenNavBar() const override { return true; }
+ 	void OnVKey(VirtKey virtualKeyCode, bool down) override;
+ 
+-private:
++	// SX::PauseMenu is this screen with other views.
+ 	void CreateSavestateControls(UI::LinearLayout *viewGroup, UI::LinearLayout **extraRow);
+ 
+ 	void OnGameSettings(UI::EventParams &e);
+diff --git a/UI/Settings/NetworkingPage.cpp b/UI/Settings/NetworkingPage.cpp
+index 9508cac..ec6af5c 100644
+--- a/UI/Settings/NetworkingPage.cpp
++++ b/UI/Settings/NetworkingPage.cpp
+@@ -102,7 +102,7 @@ UI::View *AddNicknameChoice(SettingsPageHost *host, UI::ViewGroup *parent) {
+ 
+ 	auto sy = GetI18NCategory(I18NCat::SYSTEM);
+ 	PopupTextInputChoice *nickname = parent->Add(new PopupTextInputChoice(host->PageRequesterToken(), &g_Config.sNickName, sy->T("Nickname"), "", 32, host->PageScreenManager()));
+-	if (g_Config.sNickName == "PPSSPP") {
++	if (g_Config.sNickName == "PS5SXP") {
+ 		nickname->SetIconRight(ImageID("I_WARNING"));
+ 	}
+ 	nickname->OnChange.Add([host](UI::EventParams &e) {
+diff --git a/ext/CMakeLists.txt b/ext/CMakeLists.txt
+index 3f3c2a7..3343e90 100644
+--- a/ext/CMakeLists.txt
++++ b/ext/CMakeLists.txt
+@@ -126,15 +126,20 @@ endif()
+ add_library(aemu_postoffice_server STATIC
+ 	${aemu_postoffice_server_obj}
+ )
++if(PS5)
++	target_compile_definitions(aemu_postoffice_server PRIVATE pthread_setname_np=pthread_set_name_np)
++endif()
+ 
+ 
+ set(FT_REQUIRE_ZLIB OFF CACHE BOOL "" FORCE)
+ set(FT_REQUIRE_BZIP2 OFF CACHE BOOL "" FORCE)
+ set(FT_REQUIRE_PNG OFF CACHE BOOL "" FORCE)
+ set(FT_REQUIRE_HARFBUZZ OFF CACHE BOOL "" FORCE)
++# Looked up with dlopen() otherwise, which calls through null on a console.
++set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
+ set(FT_REQUIRE_BROTLI OFF CACHE BOOL "" FORCE)
+-# Only AtlasTool uses FreeType.
+-if(ATLAS_TOOL AND NOT USE_SYSTEM_FREETYPE)
++# AtlasTool uses FreeType, and TextDrawerFreeType.
++if((ATLAS_TOOL OR USE_FREETYPE_TEXT) AND NOT USE_SYSTEM_FREETYPE)
+     add_subdirectory(freetype freetype-build)
+ endif()
+ 
+diff --git a/ppsspp_config.h b/ppsspp_config.h
+index 61b733c..fcb8fd4 100644
+--- a/ppsspp_config.h
++++ b/ppsspp_config.h
+@@ -120,6 +120,8 @@
+ #elif defined(__ANDROID__)
+     #define PPSSPP_PLATFORM_ANDROID 1
+     #define PPSSPP_PLATFORM_LINUX 1
++#elif defined(__PROSPERO__)
++    #define PPSSPP_PLATFORM_PS5 1
+ #elif defined(__linux__)
+     #define PPSSPP_PLATFORM_LINUX 1
+ #elif defined(__OpenBSD__)
+@@ -133,7 +135,7 @@
+ #else
+ #define PPSSPP_API_ANY_GL 1
+ #endif
+-#elif PPSSPP_PLATFORM(IOS) && !defined(__LIBRETRO__)
++#elif (PPSSPP_PLATFORM(IOS) && !defined(__LIBRETRO__)) || PPSSPP_PLATFORM(PS5) || defined(PS5SXP_HOST)
+ // No GL
+ #else
+ // All other platforms support GL.

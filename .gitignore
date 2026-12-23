@@ -1,0 +1,4 @@
+tools/env.local
+__pycache__/
+/out/
+/installer/build/

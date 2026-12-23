@@ -1,0 +1,7 @@
+#!/bin/sh
+# PS5 compiler wrapper (Clang 18, x86_64-sie-ps5) for CMake.
+. "$(dirname "$(readlink -f "$0")")/env.sh"
+exec "$PS5_CLANG" \
+    -target x86_64-sie-ps5 -fvisibility-nodllstorageclass=default \
+    -isysroot "$PS5_PAYLOAD_SDK" -isystem "$PS5_PAYLOAD_SDK/target/include" \
+    -fno-stack-protector -fno-plt -femulated-tls "$@"
