@@ -13,7 +13,7 @@ import os, sys, zipfile
 out, tag, repo = sys.argv[1:]
 top = "PS5SXP-" + tag
 with zipfile.ZipFile(os.path.join(out, top + ".zip"), "w", zipfile.ZIP_DEFLATED) as z:
-    for folder in ("PS5SXP", "PS5SXP/games", "PS5SXP/covers"):
+    for folder in ("PS5SXP", "PS5SXP/games", "PS5SXP/covers", "PS5SXP/lossless"):
         z.mkdir(top + "/" + folder)
     for name in ("README.md", "LICENSE"):
         z.write(os.path.join(repo, name), top + "/" + name)
