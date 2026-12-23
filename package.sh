@@ -32,7 +32,8 @@ echo "$libc_raw  $tools/libc.elf" | sha256sum -c --quiet
 
 # The installer. PS5SXP starts it for an update, and it works on its own.
 bash "$repo/installer/fetch-deps.sh" > /dev/null
-make -s -C "$repo/installer" -j "${JOBS:-12}" ps5 BUILD="$work/installer-build" PS5_PAYLOAD_SDK="$PS5_PAYLOAD_SDK"
+make -s -C "$repo/installer" -j "${JOBS:-12}" ps5 BUILD="$work/installer-build" PS5_PAYLOAD_SDK="$PS5_HELPER_SDK"
+bash "$repo/tools/check_firmware.sh" "$work/installer-build/ps5/PS5SXPInstaller.elf"
 
 app=$work/out/$title
 rm -rf -- "$app"

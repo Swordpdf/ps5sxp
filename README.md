@@ -76,6 +76,7 @@ A report holds PS5SXP's log (with the names of the files opened, the firmware an
 
 In WSL, with PS5SX2's toolchain folders in place (paths in `tools/env.sh`, own ones in `tools/env.local`):
 
+    bash tools/make_sdk.sh   # once: the payload SDK for the installer and the helper -> ~/ps5sxp/sdk-1442
     bash build.sh all        # sync, compile, link, package -> ~/ps5sxp/out/PPSA99403
     bash build.sh host       # the same screens for this PC
     bash tests/check_shots.sh <folder>   # walks through them on lavapipe and saves pictures

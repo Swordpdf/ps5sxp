@@ -4,7 +4,7 @@ _here=$(dirname "$(readlink -f "${PS5SXP_ENV:-$0}")")
 [ -f "$_here/env.local" ] && . "$_here/env.local"
 : "${PS5SX2_DEPS:=$HOME/ps5sx2-build/deps}"
 : "${PS5_PAYLOAD_SDK:=$PS5SX2_DEPS/sdk285}"
-: "${PS5_HELPER_SDK:=$HOME/rps5/toolchain/ps5-payload-sdk}"   # builds the helper (read only)
+: "${PS5_HELPER_SDK:=${PS5SXP_WORK:-$HOME/ps5sxp}/sdk-1442}"   # builds the helper and the installer (tools/make_sdk.sh)
 : "${PS5_REL:=$HOME/ps2wt/rel262/ps5}"                 # PS5SX2's port folder: native tooling (read only)
 : "${PS5_NATIVE:=$PS5_REL/proto/native}"
 : "${PS5_NATIVE_TOOL:=$PS5_NATIVE/build/host/ps5-native-tool}"

@@ -5,7 +5,7 @@
 #
 # Mbed TLS 3.6.7 and miniz 3.1.1 (fetch-deps.sh) are in $(DEPS), the PS5 payload SDK in $(PS5_PAYLOAD_SDK).
 
-PS5_PAYLOAD_SDK ?= $(HOME)/ps5sx2-build/deps/sdk285
+PS5_PAYLOAD_SDK ?= $(HOME)/ps5sxp/sdk-1442
 DEPS ?= $(HOME)/ps5sxp/installer-deps
 BUILD ?= build
 
@@ -30,12 +30,16 @@ endif
 PS5_CC := $(PS5_PAYLOAD_SDK)/bin/prospero-clang
 PS5_AR := $(PS5_PAYLOAD_SDK)/bin/prospero-ar
 PS5_OUT := $(BUILD)/ps5
+PS5_CRT := $(PS5_PAYLOAD_SDK)/target/lib/crt1.o
 PS5_CFLAGS := -std=gnu11 -O2 -fPIC $(DEFS) $(INCS)
 
 PS5_OBJ := $(patsubst src/%.c,$(PS5_OUT)/%.o,$(SRC_COMMON) src/plat_ps5.c) $(PS5_OUT)/cacert_data.o $(PS5_OUT)/history_data.o
 PS5_MBED_OBJ := $(patsubst $(MBEDTLS)/library/%.c,$(PS5_OUT)/mbedtls/%.o,$(MBED_SRC))
 
 ps5: $(PS5_OUT)/PS5SXPInstaller.elf
+
+# Another SDK: everything is compiled again.
+$(PS5_OBJ) $(PS5_MBED_OBJ) $(PS5_OUT)/miniz.o: $(PS5_CRT)
 
 $(PS5_OUT)/%.o: src/%.c src/*.h config/mbedtls_user_config.h | $(PS5_OUT)
 	$(PS5_CC) $(PS5_CFLAGS) $(WARN) -c -o $@ $<

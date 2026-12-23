@@ -12,6 +12,7 @@ What it took:
 - ShadowMount+ registers the title from `/data/homebrew/PPSA99403`.
 - Its own helper (`helper/helper.c`, inside the eboot) lifts it out of the sandbox at each start, through the ELF loader on port 9021. Tested after a restart of the console with no other helper running. The first boots used the PS5SX2 Helper and `/data/whitelist.txt`; that way is still there for when no loader answers.
 - After a restart of the console the jailbreak, its ELF loader and ShadowMount+ have to be loaded.
+- The helper and the installer link the payload SDK's start-up code, which exits at once on a firmware it doesn't know. Since 2026-12-24 they are built with v0.50 plus the start-up code of commit dfcd88c (`tools/make_sdk.sh`), which knows up to 14.42; 0.1 and 0.2 have v0.42's, which stops at 13.60. The build fails when a payload doesn't know 14.42 (`tools/check_firmware.sh`). `eboot.bin` has its own start-up code and none of the SDK's kernel functions. Not run on a console yet, neither 9.40 nor 14.x.
 - `tools/console/launch.c` (ps5-payload-sdk, sent to port 9021) starts the title from the PC.
 
 Fixed on the way:
