@@ -5,8 +5,8 @@
 #include <string>
 
 // The build is sxp-<version, with dashes>: also the release's tag. The installer reads it from eboot.bin and compares the numbers.
-#define PS5SXP_VERSION "0.2"
-#define PS5SXP_TAG "sxp-0-2"
+#define PS5SXP_VERSION "0.3"
+#define PS5SXP_TAG "sxp-0-3"
 
 namespace SX {
 

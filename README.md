@@ -95,7 +95,7 @@ You need a PSP with custom firmware and a USB cable.
 2. Connect it to the PS5 while PS5SXP shows the shelf. The disc drops in, turning.
 3. Press cross, and choose **Play from the UMD** or **Copy to the PS5**.
 
-A copy goes to `/data/PS5SXP/games` and plays without the PSP. This is new: the shelf part has only been tested on a PC, not yet with a real PSP.
+A copy goes to `/data/PS5SXP/games` and plays without the PSP. This is new. It has been seen working with a real PSP and Killzone: Liberation, played from the UMD at 4K.
 
 ## Frame generation
 
