@@ -32,7 +32,7 @@ PS5SXP plays PSP games on a jailbroken PS5. It's a native app with a 3D shelf, t
 - **Up to 12x the PSP's resolution.** 4x is about 1080p, 8x about 4K, 12x about 6K.
 - **Frame generation** with FSR 3, or with Lossless 4.0 if you own it.
 - **Settings for one game or for all of them**, in one menu, also while you play.
-- **Save states, cheats, texture packs and RetroAchievements.**
+- **Save states, cheats and texture packs.**
 - **Updates itself** with two presses, and never touches your games or saves.
 
 <img src="docs/settings.webp" alt="The settings beside the shelf" width="100%">
@@ -44,11 +44,11 @@ PS5SXP plays PSP games on a jailbroken PS5. It's a native app with a 3D shelf, t
 
 You need a jailbroken PS5 with an ELF loader on port 9021.
 
-1. Copy the `PPSA99403` folder to `/data/homebrew/`, and install it as a homebrew title, as with PS5SX2.
+1. Get the latest zip from [Releases](https://github.com/Swordpdf/PS5SXP/releases/latest). Copy its `PPSA99403` folder to `/data/homebrew/`, and install it as a homebrew title, as with PS5SX2.
 2. Put your games (ISO, CSO, CHD or PBP) in `/data/PS5SXP/games`. Or put them on a USB drive, in a folder named `PSP`, `games`, `ISO`, `roms` or `PS5SXP`.
 3. Start PS5SXP. The covers download by themselves.
 
-Once releases are public, `PS5SXPInstaller.elf` does step 1 for you: send it to the ELF loader, and it downloads, checks and installs the latest one.
+`PS5SXPInstaller.elf`, also in Releases, can copy it for you: send it to the ELF loader, and it downloads, checks and installs the latest release. It's new, so use the zip if it gives you trouble.
 
 <details>
 <summary><b>Where things are, your own covers, and other loaders</b></summary>
@@ -113,8 +113,6 @@ To see what it does, turn on "Info box" under "Picture". It shows the frame rate
 ## Updates
 
 Press L2 on the shelf to look for a new release, then cross twice to get it. PS5SXP closes, updates and opens again. Your games, saves and settings stay, and an update that is cut off is undone the next time.
-
-**Consoles can only see releases of a public repository.** While this one is private, PS5SXP says that no release is out.
 
 ## Session logs
 

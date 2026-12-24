@@ -31,7 +31,7 @@ PS5_CC := $(PS5_PAYLOAD_SDK)/bin/prospero-clang
 PS5_AR := $(PS5_PAYLOAD_SDK)/bin/prospero-ar
 PS5_OUT := $(BUILD)/ps5
 PS5_CRT := $(PS5_PAYLOAD_SDK)/target/lib/crt1.o
-PS5_CFLAGS := -std=gnu11 -O2 -fPIC $(DEFS) $(INCS)
+PS5_CFLAGS := -std=gnu11 -O2 -fPIC -ffile-prefix-map=$(HOME)=/build $(DEFS) $(INCS)
 
 PS5_OBJ := $(patsubst src/%.c,$(PS5_OUT)/%.o,$(SRC_COMMON) src/plat_ps5.c) $(PS5_OUT)/cacert_data.o $(PS5_OUT)/history_data.o
 PS5_MBED_OBJ := $(patsubst $(MBEDTLS)/library/%.c,$(PS5_OUT)/mbedtls/%.o,$(MBED_SRC))

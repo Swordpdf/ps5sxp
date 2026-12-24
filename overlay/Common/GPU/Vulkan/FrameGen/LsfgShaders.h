@@ -1,5 +1,5 @@
 // PS5SXP: the frame generation shaders of the player's own Lossless.dll, as GLSL. Nothing of Lossless Scaling is in here.
-// A C++ version of the public LSFG 4 pack builder of ps5-framegen (dxbc2glsl.js, ngbuilder.js: GPL-3.0-or-later).
+// A C++ version of the public LSFG 4 pack builder of ps5-fgng (dxbc2glsl.js, ngbuilder.js: GPL-3.0-or-later).
 // Copyright (C) 2026 swordpdf. SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 

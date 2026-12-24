@@ -6,7 +6,7 @@
 - On a PC (lavapipe): the shelf, sheet, per-game settings, file browser, a PSP program booting, pause, saving and loading a state, restart, exit to the shelf, 1080p and 4K.
 
 ## On a console
-First boot 2026-12-23 on a base PS5 (firmware 9.40): elevated in under 0.1 s, PPSSPP set up, 3840x2160 at 59.94 Hz, pad and sound opened, first frame. It was not seen to stop in the next minutes. The owner sees the shelf on the TV.
+First boot 2026-12-23 on a base PS5: elevated in under 0.1 s, PPSSPP set up, 3840x2160 at 59.94 Hz, pad and sound opened, first frame. It was not seen to stop in the next minutes. The owner sees the shelf on the TV.
 
 What it took:
 - ShadowMount+ registers the title from `/data/homebrew/PPSA99403`.
@@ -30,7 +30,7 @@ A crash writes its registers and the module's base to the log (`PS5Crash.cpp`). 
 ## Next (for 2026-12-24)
 - Real UMDs (2026-12-23, `SXUmd.cpp`): seen working on a console with a real PSP (a video, 2026-12-23): Killzone: Liberation (UCUS98646, 554.69 MB) came up on the shelf by itself and played from the UMD at 3840x2176, mostly at 60 frames a second. Copying was only tested on a PC. The PSP's file is `UMD9660.ISO`; any drive with nothing but one PSP image counts too. The disc is read to memory while its game runs (all of it, above 8x only 256 MB). Not known yet: how fast a PSP reads, and whether the PS5 notices a changed disc without the cable being pulled.
 - `pid.txt` (2026-12-23): on the base PS5 `/data/PS5SXP` belongs to user 1, and after elevation (user 0) no file can be made in it, so the logger saw no session. It's now written before elevation, and the base PS5's reports arrive (Ratchet & Clank, 2026-12-23).
-- God of War: Ghost of Sparta (console 29f6a6) stops at 11x and 12x: `vmaCreateImage` fails with VK_ERROR_OUT_OF_DEVICE_MEMORY for a 6144x3264 image. To do: free memory or go down a step instead of stopping.
+- God of War: Ghost of Sparta stops at 11x and 12x: `vmaCreateImage` fails with VK_ERROR_OUT_OF_DEVICE_MEMORY for a 6144x3264 image. To do: free memory or go down a step instead of stopping.
 - Texture packs: offer the ones from PPSSPP's forum, <https://forums.ppsspp.org/forumdisplay.php?fid=36>, and download them on the console the way PS5SX2 does. PS5SX2's code for it is `ps5/frontend/fe_texpacks.cpp`, `fe_texwrite.h` and `fe_sevenzip.c`, with `host/texpacks_test.cpp`. To settle first: where each pack is hosted (many are links to other sites) and what its author allows.
 
 ## Open
