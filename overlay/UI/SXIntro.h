@@ -8,6 +8,8 @@ namespace SX {
 
 // From the start of the title until the name is in its corner. On a PC only with SX_INTRO set.
 bool IntroPlaying();
+// Until its first frame: what's drawn before is black, as it starts.
+bool IntroWaiting();
 // Plays the rest quickly.
 void SkipIntro();
 // Draws the next frame. True once, when the shelf starts to show.

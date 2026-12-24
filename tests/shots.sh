@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the title's screens on this PC (build.sh host first) and saves pictures of them:  tests/shots.sh <folder> [step ...]
-# The steps are HostMain.cpp's. 96/97/99/100 are cross/circle/square/triangle, 19-22 the d-pad.
+# The steps are HostMain.cpp's. 189/190/191/188 are cross/circle/square/triangle, 19-22 the d-pad.
 set -euo pipefail
 repo=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 work=${PS5SXP_WORK:-$HOME/ps5sxp}

@@ -31,6 +31,7 @@
 #include "UI/GameSettingsScreen.h"
 #include "UI/RetroAchievementScreens.h"
 #include "UI/SXPages.h"
+#include "UI/SXIntro.h"
 #include "UI/SXUI.h"
 #include "UI/SXUpdate.h"
 #include "UI/Theme.h"
@@ -281,6 +282,10 @@ void DrawBackdrop(UIContext &dc, float alpha) {
 	Canvas c(dc);
 	const Theme &theme = CurrentTheme();
 	const Bounds b = dc.GetBounds();
+	if (IntroWaiting()) {
+		c.Rect(-2000, 0, 6000, 1080, RGBA(0, 0, 0));
+		return;
+	}
 	dc.Flush();
 	dc.BeginNoTex();
 	DrawBuffer *draw = dc.Draw();
@@ -406,6 +411,11 @@ void Pictures::Clear() {
 }
 
 bool FullView::Key(const KeyInput &key) {
+	// Any button, also one that isn't mapped yet.
+	if (IntroPlaying() && (key.flags & KeyInputFlags::DOWN)) {
+		SkipIntro();
+		return true;
+	}
 	int nav = -1;
 	switch (key.keyCode) {
 	case NKCODE_DPAD_UP: nav = (int)Nav::Up; break;
