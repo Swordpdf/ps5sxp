@@ -82,7 +82,7 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send_body(st.get('api_status', 200), body, 'application/json; charset=utf-8',
                                   st.get('api_chunked', False), st.get('api_headers', {}))
         prefix = '/Swordpdf/ps5sxp/releases/download/'
-        if p.startswith(prefix):
+        if p.lower().startswith(prefix.lower()):
             name = p.rsplit('/', 1)[1]
             base = st.get('redirect_to', 'https://localhost:%d/assets/' % PORT)
             self.send_response(302)

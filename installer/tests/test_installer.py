@@ -354,6 +354,12 @@ def t_bad():
     publish('sxp-0-2', build_zip('PS5SXP-sxp-0-2', make('sxp-0-2')[0], mutate=up))
     run(root)
     check(diff(before, snapshot(root)) == ([], [], []), 'a path out of the zip: nothing changed')
+    publish('sxp-0-2', z, url='https://localhost:%d/Swordpdf/PS5SXPX/releases/download/sxp-0-2/PS5SXP-sxp-0-2.zip' % PORT)
+    notes, _ = run(root)
+    check(any('address' in n for n in notes[1:]) and diff(before, snapshot(root)) == ([], [], []), 'another repository: %s' % notes)
+    publish('sxp-0-2', z, url='https://localhost:%d/Swordpdf/PS5SXP/releases/download/sxp-0-2/PS5SXP-sxp-0-2.zip' % PORT)
+    notes, _ = run(root)
+    check(any('PS5SXP sxp-0-2 installed' in n for n in notes), "other capitals in the repository's name: %s" % notes)
 
 
 def t_crash():

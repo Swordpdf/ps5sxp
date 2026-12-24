@@ -155,13 +155,14 @@ int gh_latest(gh_release *out) {
     js_free(root);
     goto done;
   }
-  /* The address must be exactly the release download of this repository. */
+  /* The address must be the release download of this repository. GitHub doesn't tell capitals apart in its name. */
   const char *prefix = plat_test_env("PS5SXP_TEST_DOWNLOAD_PREFIX");
   if (!prefix)
     prefix = GH_DOWNLOAD_PREFIX;
   char expect[2048];
   snprintf(expect, sizeof(expect), "%s%s/%s", prefix, tag, name);
-  if (!url || strcmp(url, expect) != 0) {
+  const size_t plen = strlen(prefix);
+  if (!url || strncasecmp(url, expect, plen) != 0 || strcmp(url + plen, expect + plen) != 0) {
     err_set("the zip's address isn't this repository's release download");
     js_free(root);
     goto done;

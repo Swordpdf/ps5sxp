@@ -8,7 +8,7 @@
 #define INSTALLER_VARIANT ""
 
 /* Where builds are published. */
-#define GH_REPO "Swordpdf/ps5sxp"
+#define GH_REPO "Swordpdf/PS5SXP"
 #define GH_API_URL "https://api.github.com/repos/" GH_REPO "/releases/latest"
 #define GH_DOWNLOAD_PREFIX "https://github.com/" GH_REPO "/releases/download/"
 
