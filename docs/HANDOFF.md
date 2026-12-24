@@ -28,6 +28,9 @@ Not checked: the buttons, sound that can be heard, the on-screen keyboard, a gam
 A crash writes its registers and the module's base to the log (`PS5Crash.cpp`). `~/ps5sxp/link/llvm-pie.nm` has the addresses (text+X is X).
 
 ## Next (for 2026-12-24)
+- Real UMDs (2026-12-23, `SXUmd.cpp`): only tested on a PC with a made-up image. A tester played one from `usb0` with 0.2's file browser. The PSP's file is `UMD9660.ISO`; any drive with nothing but one PSP image counts too. The disc is read to memory while its game runs (all of it, above 8x only 256 MB). Not known yet: how fast a PSP reads, and whether the PS5 notices a changed disc without the cable being pulled.
+- `pid.txt` (2026-12-23): on the base PS5 `/data/PS5SXP` belongs to user 1, and after elevation (user 0) no file can be made in it, so the logger saw no session. It's now written before elevation. Testers' reports arrive with 0.2 as it is.
+- God of War: Ghost of Sparta (console 29f6a6) stops at 11x and 12x: `vmaCreateImage` fails with VK_ERROR_OUT_OF_DEVICE_MEMORY for a 6144x3264 image. To do: free memory or go down a step instead of stopping.
 - Texture packs: offer the ones from PPSSPP's forum, <https://forums.ppsspp.org/forumdisplay.php?fid=36>, and download them on the console the way PS5SX2 does. PS5SX2's code for it is `ps5/frontend/fe_texpacks.cpp`, `fe_texwrite.h` and `fe_sevenzip.c`, with `host/texpacks_test.cpp`. To settle first: where each pack is hosted (many are links to other sites) and what its author allows.
 
 ## Open
@@ -68,5 +71,5 @@ On the base PS5 (2026-12-23) Lossless 4.0 works at 4K: 6.8 ms of GPU time a pict
 - Search is `ShelfView::FindMatches`: title, file name or disc ID. The text comes from the PS5's keyboard.
 - Updates: `SXUpdate.cpp` reads GitHub's latest release, `PS5Update.cpp` sends `PS5SXPInstaller.elf` to port 9021 with the title's process ID. `installer/` is PS5SX2's installer. The version is in `SXUpdate.h` (`PS5SXP_VERSION`, `PS5SXP_TAG`): change both for a release. The installer reads the tag from `eboot.bin`.
 - PPSSPP's intro, logos and About page are gone from the title, and `OwnName` in `Common/UI/Context.cpp` writes PS5SXP where its texts say PPSSPP. What is sent to servers (RetroAchievements) keeps PPSSPP's name, as they need it. The reports to PPSSPP's compatibility server are hidden: a port shouldn't send any.
-- The intro is `overlay/UI/SXIntro.cpp`: 3.8 s, once per start, over the shelf that loads meanwhile. Any button plays the rest quickly. On a PC it needs `SX_INTRO=1`.
+- The intro is `overlay/UI/SXIntro.cpp`: 4.15 s, once per start, over the shelf that loads meanwhile. Two streaks of light trace a UMD, it turns until it's edge-on, and that line opens into the name. All of it is drawn, in the theme's colors. Any button plays the rest quickly. On a PC it needs `SX_INTRO=1`, or a lower number for slow motion.
 - The resolution goes up to 12x (5760x3264). On a PC a small program drew with it; on a PS5 nobody has tried what games run at.

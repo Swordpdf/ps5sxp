@@ -10,6 +10,7 @@
 #include <set>
 
 #include "Common/Data/Color/RGBAUtil.h"
+#include "Common/Data/Text/Parsers.h"
 #include "Common/File/DirListing.h"
 #include "Common/File/FileUtil.h"
 #include "Common/GPU/thin3d.h"
@@ -37,6 +38,7 @@
 #include "UI/SXIntro.h"
 #include "UI/SXPages.h"
 #include "UI/SXScreens.h"
+#include "UI/SXUmd.h"
 #include "UI/SXUpdate.h"
 
 namespace SX {
@@ -86,6 +88,20 @@ public:
 			System_ExitApp();
 		}
 	}
+	// The UMD that was just put in: the shelf goes to it, unless the player is doing something else.
+	void UmdArrived(const Path &path) {
+		if (open_ || startedAt_ > 0.0 || !g_search.empty())
+			return;
+		g_selected = path;
+		GamesChanged();
+		movedAt_ = arrivedAt_ = time_now_d();
+		if (!IntroPlaying())
+			UI::PlayUISound(UI::UISound::CONFIRM);
+	}
+	void Say(const std::string &text) {
+		notice_ = text;
+		noticeAt_ = time_now_d();
+	}
 	// A screen on top may have changed or unloaded the settings.
 	void Returned() {
 		if (open_)
@@ -94,7 +110,7 @@ public:
 
 protected:
 	void OnNav(Nav nav, bool repeat) override;
-	bool WantsBack() const override { return open_ || !g_search.empty() || IntroPlaying(); }
+	bool WantsBack() const override { return open_ || choice_ || !g_search.empty() || IntroPlaying(); }
 
 private:
 	struct Case {
@@ -103,6 +119,7 @@ private:
 		const Covers::Art *art = nullptr;
 		float mix[COVER_FACES]{};  // How far the pictures have faded in.
 		uint32_t color = 0;
+		bool real = false;  // A real UMD, which turns.
 	};
 	Case CaseOf(UIContext &dc, const Path &path, float dt);
 	void DrawFront(Canvas &c, const Case &box);
@@ -114,6 +131,12 @@ private:
 	struct Pose { V3 at; float turn, brightness, selected; };
 	Pose PoseOf(float d) const;
 	bool Discs() const { return g_Config.iShelfItems == 1; }
+	// The UMD's own menu: to play it or to copy it.
+	struct Option { ImageID icon; std::string title, note; std::function<void()> click; };
+	std::vector<Option> UmdOptions();
+	void DrawChoice(Canvas &c);
+	void DrawCopy(Canvas &c, const UmdCopy &copy, float centre, float y, float alpha);
+	void Start(const Path &path);
 	void DrawShelf(UIContext &dc);
 	void Animate(float dt);
 	void Move(int by);
@@ -146,6 +169,14 @@ private:
 	Covers covers_;
 	std::map<std::string, std::array<float, COVER_FACES>> mixes_;
 
+	bool choice_ = false;
+	int choiceRow_ = 0;
+	float choiceIn_ = 0.0f;
+	float spin_ = 0.0f, spinSpeed_ = 0.0f;  // The UMD's, in radians.
+	double arrivedAt_ = -10.0;
+	std::string notice_;
+	double noticeAt_ = -10.0;
+
 	Sheet sheet_;
 	bool open_ = false;
 	float slide_ = 0.0f;  // 0 to 1 in 0.22 s.
@@ -164,7 +195,7 @@ static std::string TitleOf(GameInfo &info, const Path &path) {
 	if (info.Ready(GameInfoFlags::PARAM_SFO))
 		title = info.GetTitle();
 	if (title.empty())
-		title = path.GetFilename();
+		title = !IsUmd(path) ? path.GetFilename() : info.Ready(GameInfoFlags::PARAM_SFO) ? "UMD" : "Reading the UMD...";
 	return ReplaceAll(title, "\n", " ");
 }
 
@@ -210,6 +241,7 @@ ShelfView::Case ShelfView::CaseOf(UIContext &dc, const Path &path, float dt) {
 	Case box;
 	box.info = Info(path, &dc);
 	box.title = TitleOf(*box.info, path);
+	box.real = IsUmd(path);
 	if (box.info->Ready(GameInfoFlags::PARAM_SFO))
 		box.id = box.info->id;
 	box.art = box.id.empty() ? nullptr : covers_.Find(box.id);
@@ -477,6 +509,7 @@ static const float UMD_EDGE[UMD_SIDES / 2 + 1] = {
 	1.006f, 1.019f, 1.045f, 1.082f, 1.133f, 1.190f, 1.212f, 1.186f, 1.144f, 1.105f, 1.075f, 1.046f, 1.026f, 1.013f, 1.004f, 1.000f,
 };
 constexpr float LABEL_R = 0.905f, LABEL_Y = -0.02f, HUB_R = 0.40f;  // The disc's art, as parts of UMD_R.
+constexpr float DISC_R = 0.88f;  // What turns of a real one.
 
 static float UmdEdge(int i) {
 	i %= UMD_SIDES;
@@ -486,6 +519,13 @@ static float UmdEdge(int i) {
 void ShelfView::DrawUmd(Canvas &c, const Case &box, float d, bool reflection) {
 	auto [at, turn, brightness, selected] = PoseOf(d);
 	at.y += FLOOR + UMD_R * UNIT;
+	const float spin = box.real ? spin_ : 0.0f;
+	if (box.real) {
+		// It comes down from above, turning once.
+		const float left = 1.0f - SmoothStep(0.0f, 0.9f, (float)(lastDraw_ - arrivedAt_));
+		at.y += left * left * 3.2f;
+		turn += left * 2.0f * (float)M_PI;
+	}
 	const float ct = cosf(turn), st = sinf(turn);
 	const auto rotate = [&, ct = ct, st = st](V3 p) { return V3{ p.x * ct + p.z * st, p.y, -p.x * st + p.z * ct }; };
 	const V3 eye{ EYE.x + shift_, EYE.y, EYE.z }, down{ 0, -1, 0 };
@@ -552,8 +592,8 @@ void ShelfView::DrawUmd(Canvas &c, const Case &box, float d, bool reflection) {
 					const float r = Mix(HUB_R, LABEL_R, row / 8.0f), a = around(i);
 					v.x = sinf(a) * r * UMD_R;
 					v.y = (-cosf(a) * r + LABEL_Y) * UMD_R;
-					v.u = artU + sinf(a) * r / LABEL_R * artRU;
-					v.v = artV - cosf(a) * r / LABEL_R * artRV;
+					v.u = artU + sinf(a - spin) * r / LABEL_R * artRU;
+					v.v = artV - cosf(a - spin) * r / LABEL_R * artRV;
 				}
 				v.color = Shade(WHITE, k, fading(v.y, picture ? discMix : 1.0f));
 				return v;
@@ -615,7 +655,7 @@ void ShelfView::DrawUmd(Canvas &c, const Case &box, float d, bool reflection) {
 		plate(0.0f, 1.0f, 3, [](float, float y) { return Shade(RGBA(226, 229, 236), 0.97f - 0.05f * y); });
 		line(LABEL_R, RGBA(60, 66, 84, 90));
 		// The opening for the laser: the disc behind it is a mirror with a rainbow in it.
-		const float roll = turn * 3.0f;
+		const float roll = turn * 3.0f + spin;
 		c.Surface(nullptr, 14, 18, [&](int i, int row) {
 			Vertex v{};
 			const float a = (i / 14.0f - 0.5f) * 2.0f, b = row / 18.0f;
@@ -645,8 +685,8 @@ void ShelfView::DrawUmd(Canvas &c, const Case &box, float d, bool reflection) {
 			ring(HUB_R, LABEL_R, 2, [&](float, float) { return base; });
 			if (art) {
 				c.Surface(art, UMD_SIDES, 6, [&](int i, int row) {
-					const float r = Mix(HUB_R, LABEL_R, row / 6.0f), s = sinf(around(i)), k = cosf(around(i));
-					return Vertex{ s * r * UMD_R, (-k * r + LABEL_Y) * UMD_R, 0, artU + s * r / LABEL_R * artRU, artV - k * r / LABEL_R * artRV, WHITE };
+					const float r = Mix(HUB_R, LABEL_R, row / 6.0f), a = around(i), from = a - spin;
+					return Vertex{ sinf(a) * r * UMD_R, (-cosf(a) * r + LABEL_Y) * UMD_R, 0, artU + sinf(from) * r / LABEL_R * artRU, artV - cosf(from) * r / LABEL_R * artRV, WHITE };
 				});
 			}
 			line(LABEL_R, RGBA(20, 24, 40, 150));
@@ -665,6 +705,27 @@ void ShelfView::DrawUmd(Canvas &c, const Case &box, float d, bool reflection) {
 				v.v = 0.5f + v.y / UMD_R * 0.494f;
 				v.color = color;
 				return v;
+			});
+			if (box.real) {
+				// The disc in it turns, its shell doesn't.
+				c.Surface(picture, UMD_SIDES, 6, [&](int i, int row) {
+					Vertex v{};
+					const float r = DISC_R * row / 6.0f, a = around(i), from = a - spin;
+					v.x = sinf(a) * r * UMD_R;
+					v.y = (-cosf(a) * r + LABEL_Y) * UMD_R;
+					v.u = 0.5f + sinf(from) * r * 0.494f;
+					v.v = 0.5f + (-cosf(from) * r + LABEL_Y) * 0.494f;
+					v.color = color;
+					return v;
+				});
+				line(DISC_R, RGBA(20, 24, 40, (int)(110 * discMix)));
+			}
+		}
+		if (box.real) {
+			// Two streaks of light that go around with it.
+			ring(HUB_R * 0.5f, DISC_R, 3, [&](float a, float t) {
+				const float streak = powf(fabsf(cosf(a - spin)), 24.0f);
+				return RGBA(255, 255, 255, (int)(46.0f * streak * Smooth(std::min(1.0f, t * 3.0f))));
 			});
 		}
 	}
@@ -729,12 +790,18 @@ void ShelfView::Animate(float dt) {
 		speed_ += (K * (index_ - position_) - 2.0f * sqrtf(K) * speed_) * h;
 		position_ += speed_ * h;
 	}
+	// A UMD starts fast and settles, is faster while it's copied, and speeds up as its game starts.
+	const float since = (float)(lastDraw_ - arrivedAt_);
+	const float speed = startedAt_ > 0.0 ? 22.0f : GetUmdCopy().state == UmdCopy::RUNNING ? 6.0f : 2.2f + 14.0f * expf(-std::max(0.0f, since) * 1.1f);
+	spinSpeed_ += (speed - spinSpeed_) * (1.0f - expf(-dt * 4.0f));
+	spin_ = fmodf(spin_ + spinSpeed_ * dt, 2.0f * (float)M_PI);
+	choiceIn_ = choice_ ? std::min(1.0f, choiceIn_ + dt / 0.16f) : std::max(0.0f, choiceIn_ - dt / 0.16f);
 	slide_ = open_ ? std::min(1.0f, slide_ + dt / 0.22f) : std::max(0.0f, slide_ - dt / 0.22f);
 
 	// The case turns with the right stick, the further it's pushed the more, and stays turned with its click. A soft spring and a limit
 	// to its speed: it has weight.
 	float target = 0.0f;
-	if (!open_ && slide_ < 0.05f && startedAt_ == 0.0 && !Games().empty()) {
+	if (!open_ && !choice_ && slide_ < 0.05f && startedAt_ == 0.0 && !Games().empty()) {
 		constexpr float DEAD = 0.35f, FULL = 0.95f, CURVE = 2.2f;
 		const float push = fabsf(StickX());
 		if (push > DEAD) {
@@ -833,9 +900,9 @@ void ShelfView::DrawShelf(UIContext &dc) {
 	std::sort(places.begin(), places.end(), [&](const Place &a, const Place &b) { return abs(a.game - index_) < abs(b.game - index_); });
 	for (const Place &place : places) {
 		if (!place.box.id.empty())
-			wanted.push_back({ place.box.id, place.box.title });
+			wanted.push_back({ place.box.id, place.box.title, Discs() || place.box.real });
 	}
-	covers_.Want(dc.GetDrawContext(), wanted, Discs());
+	covers_.Want(dc.GetDrawContext(), wanted);
 	for (Place &place : places)
 		place.box.art = place.box.id.empty() ? nullptr : covers_.Find(place.box.id);
 	std::sort(places.begin(), places.end(), [](const Place &a, const Place &b) { return fabsf(a.distance) > fabsf(b.distance); });
@@ -848,9 +915,9 @@ void ShelfView::DrawShelf(UIContext &dc) {
 	c.Glow(centre, 500, 640, 560, RGBA((int)glow_[0], (int)glow_[1], (int)glow_[2], 105));
 
 	for (const Place &place : places)
-		Discs() ? DrawUmd(c, place.box, place.distance, true) : DrawBox(c, place.box, place.distance, true);
+		Discs() || place.box.real ? DrawUmd(c, place.box, place.distance, true) : DrawBox(c, place.box, place.distance, true);
 	for (const Place &place : places)
-		Discs() ? DrawUmd(c, place.box, place.distance, false) : DrawBox(c, place.box, place.distance, false);
+		Discs() || place.box.real ? DrawUmd(c, place.box, place.distance, false) : DrawBox(c, place.box, place.distance, false);
 
 	DrawWordmark(c, !IntroPlaying());
 	if (!g_search.empty()) {
@@ -864,6 +931,7 @@ void ShelfView::DrawShelf(UIContext &dc) {
 	if (words > 0.01f) {
 		c.TextFit(TitleOf(*selected, games[index_]), centre, 880, 1500, 44, alphaMul(WHITE, words), ALIGN_HCENTER);
 		std::string details;
+		const bool real = IsUmd(games[index_]);
 		if (selected->Ready(GameInfoFlags::PARAM_SFO)) {
 			details = selected->id;
 			if (selected->region < GameRegion::COUNT)
@@ -871,15 +939,32 @@ void ShelfView::DrawShelf(UIContext &dc) {
 			if (g_Config.HasGameConfig(selected->id))
 				details += "  \xC2\xB7  own settings";
 		}
+		if (real)
+			details = "UMD in your PSP" + (details.empty() ? "" : "  \xC2\xB7  " + details);
 		c.Text(details, centre, 930, 22, alphaMul(DIM, words), ALIGN_HCENTER);
+		const UmdCopy copy = GetUmdCopy();
+		if (copy.state == UmdCopy::RUNNING)
+			DrawCopy(c, copy, centre, 966, words);
 		c.Text(StringFromFormat("%d / %d", index_ + 1, count), 1865, 1029, 18, alphaMul(FAINT, words), ALIGN_RIGHT);
+	}
+	const float said = (float)(now - noticeAt_);
+	if (!notice_.empty() && said < 7.0f) {
+		const float alpha = Smooth(std::min(said / 0.25f, 1.0f)) * Smooth(std::min((7.0f - said) / 0.5f, 1.0f));
+		const float width = std::min(c.TextWidth(notice_, 24), 1100.0f) + 56.0f, y = g_search.empty() ? 42.0f : 100.0f;
+		c.Round(centre - width * 0.5f, y, width, 52, 26, colorAlpha(CurrentTheme().panel, 0.95f * alpha));
+		c.RoundLine(centre - width * 0.5f, y, width, 52, 26, colorAlpha(CurrentTheme().accent, 0.6f * alpha));
+		c.TextFit(notice_, centre, y + 26, width - 50, 24, alphaMul(WHITE, alpha), ALIGN_HCENTER);
 	}
 	if (slide_ > 0.005f)
 		sheet_.Draw(c, (1.0f - slide) * 860.0f);
+	if (choiceIn_ > 0.005f)
+		DrawChoice(c);
 	if (open_) {
 		DrawHints(c, sheet_.Hints("Back"));
+	} else if (choice_) {
+		DrawHints(c, { { { "x" }, "Select" }, { { "updown" }, "Move" }, { { "o" }, "Back" } });
 	} else {
-		std::vector<Hint> hints{ { { "x" }, "Play" } };
+		std::vector<Hint> hints{ { { "x" }, IsUmd(games[index_]) ? "Play or copy" : "Play" } };
 		if (count > 1) {
 			hints.push_back({ { "leftright" }, "Browse" });
 			hints.push_back({ { "L1", "R1" }, "Jump" });
@@ -904,6 +989,77 @@ void ShelfView::DrawShelf(UIContext &dc) {
 			startedAt_ = 0.0;  // It didn't.
 		}
 	}
+}
+
+void ShelfView::DrawCopy(Canvas &c, const UmdCopy &copy, float centre, float y, float alpha) {
+	const float part = copy.total > 0 ? (float)((double)copy.done / copy.total) : 0.0f, width = 520.0f;
+	c.Round(centre - width * 0.5f, y - 3, width, 6, 3, alphaMul(RGBA(255, 255, 255, 40), alpha));
+	c.Round(centre - width * 0.5f, y - 3, std::max(6.0f, width * part), 6, 3, alphaMul(CurrentTheme().accent, alpha));
+	std::string text = StringFromFormat("Copying to the PS5: %d %%", (int)(part * 100.0f));
+	// How long it takes is only known after a while.
+	if (copy.seconds > 5.0 && copy.done > 0) {
+		const int minutes = (int)((copy.total - copy.done) * copy.seconds / copy.done / 60.0) + 1;
+		text += minutes > 1 ? StringFromFormat("  \xC2\xB7  about %d minutes left", minutes) : "  \xC2\xB7  less than a minute left";
+	}
+	c.Text(text, centre, y + 20, 18, alphaMul(DIM, alpha), ALIGN_HCENTER);
+}
+
+std::vector<ShelfView::Option> ShelfView::UmdOptions() {
+	const UmdDisc disc = CurrentUmd();
+	std::shared_ptr<GameInfo> info = Info(disc.path, nullptr);
+	const bool ready = info->Ready(GameInfoFlags::PARAM_SFO);
+	const std::string title = TitleOf(*info, disc.path), id = ready ? info->id : "";
+	const UmdCopy copy = GetUmdCopy();
+	const bool copying = copy.state == UmdCopy::RUNNING;
+
+	std::vector<Option> options;
+	const Path there = copying || !ready ? Path() : CopyOfUmd(disc, title, id);
+	if (!there.empty())
+		options.push_back({ ImageID("I_FOLDER"), "Play the copy on the PS5", "It loads fast, and the disc isn't needed.", [=] { Start(there); } });
+	options.push_back({ ImageID("I_UMD"), "Play from the UMD", copying ? "The copy waits while you play." : "Loading is slower at first. Keep the PSP connected.", [=] { Start(disc.path); } });
+	if (copying) {
+		options.push_back({ ImageID("I_CROSS"), "Stop copying", "What was copied so far is removed.", [] { StopUmdCopy(); } });
+	} else if (there.empty()) {
+		options.push_back({ ImageID("I_FOLDER"), "Copy to the PS5", NiceSizeFormat(disc.size) + ". Then it plays without the disc.", [=] {
+			if (ready)
+				StartUmdCopy(disc, title, id);
+			else
+				Say("The UMD is still being read. Try again in a moment.");
+		} });
+	}
+	return options;
+}
+
+void ShelfView::DrawChoice(Canvas &c) {
+	const float in = Smooth(choiceIn_), top = 340.0f + (1.0f - in) * 24.0f, x = 560.0f, w = 800.0f;
+	c.Rect(-2000, 0, 6000, 1080, RGBA(0, 0, 0, (int)(130 * in)));
+	const UmdDisc disc = CurrentUmd();
+	if (disc.path.empty())
+		return;
+	const std::vector<Option> options = UmdOptions();
+	choiceRow_ = std::clamp(choiceRow_, 0, (int)options.size() - 1);
+	const float h = 122.0f + 104.0f * options.size();
+	const Theme &theme = CurrentTheme();
+	c.Round(x, top, w, h, 26, colorAlpha(theme.panel, 0.97f * in));
+	c.RoundLine(x, top, w, h, 26, colorAlpha(theme.line, 0.235f * in));
+	c.TextFit(TitleOf(*Info(disc.path, nullptr), disc.path), 960, top + 54, w - 80, 34, alphaMul(WHITE, in), ALIGN_HCENTER, true);
+	for (int i = 0; i < (int)options.size(); i++) {
+		const float y = top + 100.0f + i * 104.0f;
+		const bool here = i == choiceRow_;
+		if (here) {
+			c.Round(x + 24, y, w - 48, 94, 16, RGBA(255, 255, 255, (int)(34 * in)));
+			c.RoundLine(x + 24, y, w - 48, 94, 16, alphaMul(theme.accent, in));
+		}
+		c.Icon(options[i].icon, x + 74, y + 47, 40, alphaMul(here ? WHITE : DIM, in));
+		c.Text(options[i].title, x + 122, y + 32, 27, alphaMul(WHITE, in));
+		c.TextFit(options[i].note, x + 122, y + 65, w - 180, 20, alphaMul(DIM, in));
+	}
+}
+
+void ShelfView::Start(const Path &path) {
+	g_selected = path;
+	startedAt_ = time_now_d();
+	started_ = false;
 }
 
 void ShelfView::Move(int by) {
@@ -1084,6 +1240,23 @@ void ShelfView::OnNav(Nav nav, bool repeat) {
 	}
 	if (startedAt_ > 0.0)
 		return;
+	if (choice_) {
+		const std::vector<Option> options = CurrentUmd().path.empty() ? std::vector<Option>() : UmdOptions();
+		if (options.empty() || nav == Nav::Back) {
+			choice_ = false;
+			UI::PlayUISound(UI::UISound::BACK);
+		} else if (nav == Nav::Up || nav == Nav::Down) {
+			const int next = std::clamp(choiceRow_ + (nav == Nav::Up ? -1 : 1), 0, (int)options.size() - 1);
+			if (next != choiceRow_)
+				UI::PlayUISound(UI::UISound::SELECT);
+			choiceRow_ = next;
+		} else if (nav == Nav::Accept && !repeat && choiceRow_ < (int)options.size()) {
+			choice_ = false;
+			UI::PlayUISound(UI::UISound::CONFIRM);
+			options[choiceRow_].click();
+		}
+		return;
+	}
 	if (open_) {
 		if (nav == Nav::Back && sheet_.Up()) {
 			UI::PlayUISound(UI::UISound::BACK);
@@ -1104,10 +1277,11 @@ void ShelfView::OnNav(Nav nav, bool repeat) {
 	case Nav::Accept:
 	case Nav::Options:
 		UI::PlayUISound(UI::UISound::CONFIRM);
-		if (!games.empty()) {
-			g_selected = games[index_];
-			startedAt_ = time_now_d();
-			started_ = false;
+		if (!games.empty() && IsUmd(games[index_])) {
+			choice_ = true;
+			choiceRow_ = 0;
+		} else if (!games.empty()) {
+			Start(games[index_]);
 		} else if (nav == Nav::Accept && g_search.empty()) {
 			screen_->Rescan();
 		}
@@ -1145,7 +1319,17 @@ void ShelfView::OnNav(Nav nav, bool repeat) {
 
 ShelfScreen::ShelfScreen() : host_(new SheetHost(this, GetRequesterToken())) {
 	g_kept = {};
+	UmdGameEnded();
+	// Only copies of a PS5SXP that was closed: none runs yet.
+	static bool cleaned = false;
+	if (!cleaned)
+		CleanUmdCopies();
+	cleaned = true;
 	Rescan();
+	watcher_ = std::thread([this] {
+		SetCurrentThreadName("UmdWatch");
+		Watch();
+	});
 	// One look for an update each time PS5SXP is opened: the L2 hint says when there's one.
 	static bool looked = false;
 #if PPSSPP_PLATFORM(PS5)
@@ -1160,6 +1344,12 @@ ShelfScreen::ShelfScreen() : host_(new SheetHost(this, GetRequesterToken())) {
 
 ShelfScreen::~ShelfScreen() {
 	cancel_ = true;
+	{
+		std::lock_guard<std::mutex> guard(watchLock_);
+		watchStop_ = true;
+	}
+	watchWake_.notify_all();
+	watcher_.join();
 	if (scanner_.joinable())
 		scanner_.join();
 }
@@ -1219,13 +1409,7 @@ void ShelfScreen::Scan() {
 	std::vector<Path> games;
 	ScanFolder(g_Config.memStickDirectory / "games", 3, &cancel_, &games);
 	ScanFolder(g_Config.memStickDirectory / "PSP/GAME", 1, &cancel_, &games);
-#if PPSSPP_PLATFORM(PS5)
-	std::vector<Path> drives;
-	for (int i = 0; i < 8; i++)
-		drives.push_back(Path("/mnt/usb" + std::to_string(i)));
-	for (int i = 0; i < 2; i++)
-		drives.push_back(Path("/mnt/ext" + std::to_string(i)));
-	for (const Path &drive : drives) {
+	for (const Path &drive : DriveFolders()) {
 		std::vector<File::FileInfo> files;
 		if (cancel_ || !File::GetFilesInDir(drive, &files))
 			continue;
@@ -1234,9 +1418,11 @@ void ShelfScreen::Scan() {
 				if (file.isDirectory && strcasecmp(file.name.c_str(), name) == 0)
 					ScanFolder(file.fullName, 3, &cancel_, &games);
 			}
+			// At its top only images that are a PSP game's: other consoles' games may be there too.
+			if (!file.isDirectory && endsWithNoCase(file.name, ".iso") && file.name[0] != '.' && IsPspImage(file.fullName))
+				games.push_back(file.fullName);
 		}
 	}
-#endif
 	// The browser's folder, when it isn't one of those.
 	const Path browsed = g_Config.currentDirectory;
 	if (!browsed.empty() && browsed != g_Config.memStickDirectory && browsed.Type() == PathType::NATIVE && browsed.ToString().size() > 1)
@@ -1271,11 +1457,74 @@ void ShelfScreen::CreateViews() {
 	root_->SetDefaultFocusView(view_);
 }
 
+void ShelfScreen::Watch() {
+	UmdDisc known = CurrentUmd();
+	std::unique_lock<std::mutex> lock(watchLock_);
+	while (!watchStop_) {
+		lock.unlock();
+		const UmdDisc found = FindUmd(known);
+		lock.lock();
+		if (found != known) {
+			printf("[umd] %s\n", found.path.empty() ? "gone" : (found.path.ToString() + ", " + std::to_string(found.size) + " bytes").c_str());
+			known = found;
+			watched_ = found;
+			umdChanged_ = true;
+		}
+		watchWake_.wait_for(lock, std::chrono::seconds(1));
+	}
+}
+
+void ShelfScreen::MakeList() {
+	const Path umd = CurrentUmd().path;
+	games_.clear();
+	if (!umd.empty())
+		games_.push_back(umd);
+	for (const Path &path : files_) {
+		if (path != umd)
+			games_.push_back(path);
+	}
+	if (view_)
+		view_->GamesChanged();
+}
+
 void ShelfScreen::update() {
+	if (umdChanged_.exchange(false)) {
+		UmdDisc disc;
+		{
+			std::lock_guard<std::mutex> guard(watchLock_);
+			disc = watched_;
+		}
+		const Path before = CurrentUmd().path;
+		// Another disc has the same path.
+		for (const Path &path : { before, disc.path }) {
+			if (!path.empty())
+				g_gameInfoCache->Forget(path);
+			files_.erase(std::remove(files_.begin(), files_.end(), path), files_.end());
+		}
+		SetUmd(disc);
+		MakeList();
+		if (view_ && !disc.path.empty())
+			view_->UmdArrived(disc.path);
+	}
+	// A copy that ended, maybe during a game.
+	static int seen = 0;
+	const UmdCopy copy = GetUmdCopy();
+	if (copy.state != UmdCopy::RUNNING && copy.number != seen && view_) {
+		seen = copy.number;
+		if (copy.state == UmdCopy::DONE) {
+			rescan_ = true;
+			view_->Say(copy.title + " is on the PS5 now");
+		} else {
+			view_->Say(copy.state == UmdCopy::STOPPED ? "Copying stopped" : "Not copied: " + copy.error);
+		}
+	}
+	if (rescan_ && !scanning_ && !scanned_) {
+		rescan_ = false;
+		Rescan();
+	}
 	if (scanned_.exchange(false)) {
-		games_ = std::move(found_);
-		if (view_)
-			view_->GamesChanged();
+		files_ = std::move(found_);
+		MakeList();
 	}
 	MainScreen::update();
 }

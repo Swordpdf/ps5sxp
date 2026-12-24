@@ -24,6 +24,8 @@ The shelf shows 3D cases. Each console downloads the front, back and spine pictu
 
 "Shelf shows" in the settings changes the cases to UMD discs, each with its own art inside.
 
+**A real UMD:** connect a PSP with custom firmware by USB, with "USB device" set to "UMD Disc" in its VSH menu. The disc appears on the shelf, turning. Cross plays from it or copies it to `/data/PS5SXP/games`.
+
 Your own pictures come first: `/data/PS5SXP/covers/ULUS10041.png` (or `.jpg`), `ULUS10041_back.png` and `ULUS10041_spine.png`. An empty file named `nodownload` in `covers` turns the downloads off.
 
 ## Buttons
@@ -80,6 +82,7 @@ In WSL, with PS5SX2's toolchain folders in place (paths in `tools/env.sh`, own o
     bash build.sh all        # sync, compile, link, package -> ~/ps5sxp/out/PPSA99403
     bash build.sh host       # the same screens for this PC
     bash tests/check_shots.sh <folder>   # walks through them on lavapipe and saves pictures
+    bash tests/check_umd.sh <folder>     # the same with a made-up UMD that is put in, copied, played and taken out
     make -C installer test   # the installer against a stand-in for GitHub
     bash tools/make_release.sh           # the release's zip and installer -> ~/ps5sxp/out
 

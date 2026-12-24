@@ -815,6 +815,52 @@ index 683bbd3..7b99829 100644
  
  	// These aren't saved, just for instant debugging.
  	bool bLogFrameDrops;
+diff --git a/Core/FileLoaders/RamCachingFileLoader.cpp b/Core/FileLoaders/RamCachingFileLoader.cpp
+index c50255e..bf35985 100644
+--- a/Core/FileLoaders/RamCachingFileLoader.cpp
++++ b/Core/FileLoaders/RamCachingFileLoader.cpp
+@@ -168,7 +168,7 @@ size_t RamCachingFileLoader::ReadFromCache(s64 pos, size_t bytes, void *data) {
+ 	return readSize;
+ }
+ 
+-void RamCachingFileLoader::SaveIntoCache(s64 pos, size_t bytes, Flags flags) {
++bool RamCachingFileLoader::SaveIntoCache(s64 pos, size_t bytes, Flags flags) {
+ 	s64 cacheStartPos = pos >> BLOCK_SHIFT;
+ 	s64 cacheEndPos = (pos + bytes - 1) >> BLOCK_SHIFT;
+ 	if ((size_t)cacheEndPos >= blocks_.size()) {
+@@ -220,6 +220,7 @@ void RamCachingFileLoader::SaveIntoCache(s64 pos, size_t bytes, Flags flags) {
+ 			aheadRemaining_ -= blocksRead;
+ 		}
+ 	}
++	return blocksToRead == 0 || blocksActuallyRead != 0;
+ }
+ 
+ void RamCachingFileLoader::StartReadAhead(s64 pos) {
+@@ -257,7 +258,9 @@ void RamCachingFileLoader::StartReadAhead(s64 pos) {
+ 
+ 			for (u32 i = cacheStartPos; i <= cacheEndPos; ++i) {
+ 				if (blocks_[i] == 0) {
+-					SaveIntoCache((u64)i << BLOCK_SHIFT, BLOCK_SIZE * BLOCK_READAHEAD, Flags::NONE);
++					// PS5SXP: a drive that was taken out. The next read starts this again.
++					if (!SaveIntoCache((u64)i << BLOCK_SHIFT, BLOCK_SIZE * BLOCK_READAHEAD, Flags::NONE))
++						aheadCancel_ = true;
+ 					break;
+ 				}
+ 			}
+diff --git a/Core/FileLoaders/RamCachingFileLoader.h b/Core/FileLoaders/RamCachingFileLoader.h
+index 37d1ec7..765bcff 100644
+--- a/Core/FileLoaders/RamCachingFileLoader.h
++++ b/Core/FileLoaders/RamCachingFileLoader.h
+@@ -46,7 +46,8 @@ class RamCachingFileLoader : public ProxiedFileLoader {
+ 	void ShutdownCache();
+ 	size_t ReadFromCache(s64 pos, size_t bytes, void *data);
+ 	// Guaranteed to read at least one block into the cache.
+-	void SaveIntoCache(s64 pos, size_t bytes, Flags flags);
++	// Whether something was read.
++	bool SaveIntoCache(s64 pos, size_t bytes, Flags flags);
+ 	void StartReadAhead(s64 pos);
+ 	u32 NextAheadBlock();
+ 
 diff --git a/Core/FrameTiming.cpp b/Core/FrameTiming.cpp
 index 79a6e46..30c8fc0 100644
 --- a/Core/FrameTiming.cpp
@@ -963,6 +1009,46 @@ index db649c8..a468c59 100644
  
  static const DefMappingStruct defaultPadMapIOS[] = {
  	{CTRL_CROSS          , NKCODE_BUTTON_2},
+diff --git a/Core/System.cpp b/Core/System.cpp
+index 5fd1c2d..0251e7f 100644
+--- a/Core/System.cpp
++++ b/Core/System.cpp
+@@ -70,6 +70,7 @@
+ #include "Core/Util/PSARUnpack.h"
+ #include "Core/CoreTiming.h"
+ #include "Core/CoreParameter.h"
++#include "Core/FileLoaders/CachingFileLoader.h"
+ #include "Core/FileLoaders/RamCachingFileLoader.h"
+ #include "Core/FileSystems/MetaFileSystem.h"
+ #include "Core/FileSystems/ISOFileSystem.h"
+@@ -889,6 +890,9 @@ static bool InitGPU(std::string *error_string) {
+ 	return true;
+ }
+ 
++// PS5SXP: asked about a disc image as its game starts, for one on a slow drive: 0 to read it as it is, 1 for all of it in memory, 2 for a part.
++int (*g_isoToMemory)(const Path &path) = nullptr;
++
+ bool PSP_InitStart(const CoreParameter &coreParam) {
+ 	if (g_bootState != BootState::Off) {
+ 		ERROR_LOG(Log::Loader, "Can't start loader thread - already on.");
+@@ -965,11 +969,15 @@ bool PSP_InitStart(const CoreParameter &coreParam) {
+ 		}
+ 
+ 		if (System_GetPropertyBool(SYSPROP_ENOUGH_RAM_FOR_FULL_ISO)) {
+-			if (g_Config.bCacheFullIsoInRam) {
++			const int toMemory = g_isoToMemory ? g_isoToMemory(filename) : 0;
++			if (g_Config.bCacheFullIsoInRam || toMemory) {
+ 				switch (fileType) {
+ 				case IdentifiedFileType::PSP_ISO:
+ 				case IdentifiedFileType::PSP_ISO_NP:
+-					loadedFile = new RamCachingFileLoader(loadedFile);
++					if (toMemory == 2 && !g_Config.bCacheFullIsoInRam)
++						loadedFile = new CachingFileLoader(loadedFile);
++					else
++						loadedFile = new RamCachingFileLoader(loadedFile);
+ 					break;
+ 				default:
+ 					INFO_LOG(Log::Loader, "RAM caching is on, but file is not an ISO, so ignoring");
 diff --git a/UI/Background.cpp b/UI/Background.cpp
 index bdc9011..43e9b4f 100644
 --- a/UI/Background.cpp
@@ -998,10 +1084,10 @@ index bdc9011..43e9b4f 100644
  
  #if PPSSPP_PLATFORM(IOS)
 diff --git a/UI/CMakeLists.txt b/UI/CMakeLists.txt
-index 2d86374..068c6bd 100644
+index 2d86374..c653e77 100644
 --- a/UI/CMakeLists.txt
 +++ b/UI/CMakeLists.txt
-@@ -67,6 +67,20 @@ list(APPEND UISource
+@@ -67,6 +67,22 @@ list(APPEND UISource
  	MiscViews.cpp
  	PauseScreen.h
  	PauseScreen.cpp
@@ -1017,12 +1103,14 @@ index 2d86374..068c6bd 100644
 +	SXScreens.h
 +	SXUI.cpp
 +	SXUI.h
++	SXUmd.cpp
++	SXUmd.h
 +	SXUpdate.cpp
 +	SXUpdate.h
  	SimpleDialogScreen.h
  	SimpleDialogScreen.cpp
  	TabbedDialogScreen.h
-@@ -161,4 +175,7 @@ list(APPEND UISource
+@@ -161,4 +177,7 @@ list(APPEND UISource
  # to be defined before this add_subdirectory() call rather than in here.
  add_library(ppsspp_ui STATIC ${UISource})
  target_link_libraries(ppsspp_ui Common Core)

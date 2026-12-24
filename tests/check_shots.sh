@@ -26,7 +26,7 @@ run turn wait:200 key:$RIGHT wait:80 key:$R3 wait:90 shot:back.png key:$R3 wait:
 run reset wait:200 key:$SQUARE key:$R1 $(printf 'key:%s ' $RIGHT $RIGHT $RIGHT $RIGHT) wait:20 key:$L1 key:$RIGHT key:$RIGHT wait:30 shot:changed.png key:$TRIANGLE wait:30 shot:follows.png \
 	key:$R1 wait:20 key:$TRIANGLE wait:30 shot:default.png key:$SQUARE wait:40 shot:closed.png key:$OPTIONS wait:200 shot:game.png &
 # The five themes, and the file browser in the last one.
-run themes wait:200 key:$SQUARE wait:20 $(downs 2) $(for t in purple red green orange; do echo "key:$RIGHT wait:60 shot:$t.png"; done) key:$O wait:60 shot:shelf.png key:$TRIANGLE wait:60 shot:files.png &
+run themes wait:200 key:$SQUARE wait:20 $(downs 3) $(for t in purple red green orange; do echo "key:$RIGHT wait:60 shot:$t.png"; done) key:$O wait:60 shot:shelf.png key:$TRIANGLE wait:60 shot:files.png &
 # In two groups, so that each run has a few cores.
 wait
 # The categories, each with its end, and Circle back to the tile it was opened from.
@@ -47,7 +47,7 @@ run res12 wait:200 key:$SQUARE wait:20 key:$LEFT wait:30 shot:row.png key:$O wai
 SX_INTRO=1 run intro wait:12 $(for ((i = 10; i < 25; i++)); do echo "wait:10 shot:$i.png"; done) &
 SX_INTRO=1 run skip wait:50 key:$X $(for ((i = 10; i < 16; i++)); do echo "wait:8 shot:$i.png"; done) &
 # The shelf with UMDs: chosen, moved along, turned over, and a game started.
-run umd wait:200 key:$SQUARE wait:20 $(downs 3) key:$RIGHT wait:60 shot:sheet.png key:$O wait:80 shot:first.png key:$RIGHT key:$RIGHT wait:90 shot:shelf.png key:$RIGHT wait:12 shot:moving.png wait:60 key:$R3 wait:10 shot:turning.png wait:90 shot:back.png key:$R3 wait:90 key:$X wait:20 shot:starting.png &
+run umd wait:200 key:$SQUARE wait:20 $(downs 4) key:$RIGHT wait:60 shot:sheet.png key:$O wait:80 shot:first.png key:$RIGHT key:$RIGHT wait:90 shot:shelf.png key:$RIGHT wait:12 shot:moving.png wait:60 key:$R3 wait:10 shot:turning.png wait:90 shot:back.png key:$R3 wait:90 key:$X wait:20 shot:starting.png &
 mkdir -p "$homes/empty/ppsspp/games"
 run empty wait:200 shot:empty.png key:$SQUARE wait:60 shot:settings.png &
 SX_W=3840 SX_H=2160 run uhd wait:220 shot:shelf.png key:$SQUARE wait:40 shot:sheet.png &

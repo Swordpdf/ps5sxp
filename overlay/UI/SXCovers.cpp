@@ -203,7 +203,7 @@ void Covers::DeviceLost() {
 	wanted_.clear();
 }
 
-void Covers::Want(Draw::DrawContext *draw, const std::vector<Game> &games, bool discs) {
+void Covers::Want(Draw::DrawContext *draw, const std::vector<Game> &games) {
 	const double now = time_now_d();
 	std::lock_guard<std::mutex> guard(lock_);
 	bool made = false;
@@ -240,9 +240,8 @@ void Covers::Want(Draw::DrawContext *draw, const std::vector<Game> &games, bool 
 			++iter;
 		}
 	}
-	if (wanted_ != games || discs_ != discs) {
+	if (wanted_ != games) {
 		wanted_ = games;
-		discs_ = discs;
 		wake_.notify_all();
 	}
 }
@@ -530,37 +529,32 @@ void Covers::Run() {
 		const auto pick = [&](bool disk, CoverFace want, size_t count) {
 			for (size_t i = 0; i < std::min(count, wanted_.size()) && face < 0; i++) {
 				const auto iter = entries_.find(wanted_[i].id);
-				if (iter == entries_.end() || (disk ? iter->second.looked[want] : iter->second.done[want]))
+				if (wanted_[i].disc != (want == COVER_DISC) || iter == entries_.end() || (disk ? iter->second.looked[want] : iter->second.done[want]))
 					continue;
 				game = wanted_[i];
 				face = want;
 				onDisk = disk;
 			}
 		};
-		if (discs_) {
-			// A front only stands in for a UMD that has no picture.
-			const auto fronts = [&](bool disk) {
-				for (size_t i = 0; i < wanted_.size() && face < 0; i++) {
-					const auto iter = entries_.find(wanted_[i].id);
-					if (iter == entries_.end() || !iter->second.done[COVER_DISC] || iter->second.loaded[COVER_DISC] || iter->second.art.face[COVER_DISC] ||
-						(disk ? iter->second.looked[COVER_FRONT] : iter->second.done[COVER_FRONT]))
-						continue;
-					game = wanted_[i];
-					face = COVER_FRONT;
-					onDisk = disk;
-				}
-			};
-			pick(true, COVER_DISC, 1000);
-			fronts(true);
-			if (downloads && time_now_d() >= retryAt_) {
-				pick(false, COVER_DISC, 1000);
-				fronts(false);
+		// A front only stands in for a UMD that has no picture.
+		const auto fronts = [&](bool disk) {
+			for (size_t i = 0; i < wanted_.size() && face < 0; i++) {
+				const auto iter = entries_.find(wanted_[i].id);
+				if (!wanted_[i].disc || iter == entries_.end() || !iter->second.done[COVER_DISC] || iter->second.loaded[COVER_DISC] || iter->second.art.face[COVER_DISC] ||
+					(disk ? iter->second.looked[COVER_FRONT] : iter->second.done[COVER_FRONT]))
+					continue;
+				game = wanted_[i];
+				face = COVER_FRONT;
+				onDisk = disk;
 			}
-		} else {
-			for (CoverFace f : { COVER_FRONT, COVER_SPINE, COVER_BACK })
-				pick(true, f, 1000);
-		}
-		if (!discs_ && downloads && time_now_d() >= retryAt_) {
+		};
+		pick(true, COVER_DISC, 1000);
+		fronts(true);
+		for (CoverFace f : { COVER_FRONT, COVER_SPINE, COVER_BACK })
+			pick(true, f, 1000);
+		if (downloads && time_now_d() >= retryAt_) {
+			pick(false, COVER_DISC, 1000);
+			fronts(false);
 			pick(false, COVER_FRONT, 3);
 			pick(false, COVER_BACK, 1);
 			pick(false, COVER_FRONT, 1000);

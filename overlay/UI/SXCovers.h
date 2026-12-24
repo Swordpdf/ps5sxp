@@ -33,7 +33,8 @@ public:
 	struct Game {
 		std::string id;
 		std::string title;
-		bool operator==(const Game &other) const { return id == other.id && title == other.title; }
+		bool disc = false;  // Shown as a UMD: its picture, and the front when it has none.
+		bool operator==(const Game &other) const { return id == other.id && title == other.title && disc == other.disc; }
 	};
 	// What there is of a game so far.
 	struct Art {
@@ -46,8 +47,7 @@ public:
 	~Covers();
 
 	// The games to have pictures for, the most wanted first. Each frame: what isn't wanted any more is freed.
-	// With discs the shelf shows UMDs: their pictures, and the fronts of the games that have none.
-	void Want(Draw::DrawContext *draw, const std::vector<Game> &games, bool discs);
+	void Want(Draw::DrawContext *draw, const std::vector<Game> &games);
 	const Art *Find(const std::string &id) const;
 	void DeviceLost();
 
@@ -86,7 +86,6 @@ private:
 	std::condition_variable wake_;
 	bool stop_ = false;
 	std::vector<Game> wanted_;
-	bool discs_ = false;
 	std::map<std::string, Entry> entries_;
 
 	// The thread's.

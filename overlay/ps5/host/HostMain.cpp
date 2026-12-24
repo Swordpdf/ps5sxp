@@ -134,6 +134,8 @@ struct Script {
 			axis.value = (float)atof(p[2].c_str());
 			NativeAxis(&axis, 1);
 			wait = 2;
+		} else if (p[0] == "move" && p.size() > 2) {
+			printf("[host] move %s: %s\n", arg.c_str(), rename(arg.c_str(), p[2].c_str()) == 0 ? "ok" : "FAILED");
 		} else if (p[0] == "boot") {
 			System_PostUIMessage(UIMessage::REQUEST_GAME_BOOT, arg);
 		} else if (p[0] == "shot") {
