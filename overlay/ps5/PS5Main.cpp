@@ -161,11 +161,26 @@ static void PrintConsole() {
 	PS5_Exit(1);
 }
 
+// The logger knows a session by this file. Only the folder's owner can make files in it on some consoles, and that is the
+// user from before elevation: called before and after it.
+static bool WritePid() {
+	chmod(DATA, 0777);
+	FILE *file = fopen("/data/PS5SXP/pid.txt", "w");
+	if (!file)
+		return false;
+	const bool written = fprintf(file, "%d\n", (int)getpid()) > 0;
+	const bool closed = fclose(file) == 0;
+	// Written again by another user after elevation.
+	chmod("/data/PS5SXP/pid.txt", 0666);
+	return written && closed;
+}
+
 int main(int argc, char *argv[]) {
 	// Before elevation /data may not be there, the log then starts after it.
 	bool logOpen = OpenLog("/data/PS5SXP/boot.log");
 	PS5_InstallCrashLog();
 	printf("[main] PS5SXP " PS5SXP_VERSION ", pid %d\n", (int)getpid());
+	const bool pidBefore = WritePid();
 	const bool elevated = PS5_Elevate();
 	mkdir(DATA, 0777);
 	if (!logOpen)
@@ -175,10 +190,9 @@ int main(int argc, char *argv[]) {
 	printf("[boot] build=" PS5SXP_TAG "\n");
 	printf("[boot] pid=%d\n", (int)getpid());
 	PrintConsole();
-	if (FILE *file = fopen("/data/PS5SXP/pid.txt", "w")) {
-		fprintf(file, "%d\n", (int)getpid());
-		fclose(file);
-	}
+	// Not again when it's there: a new time would look like a new session.
+	if (!pidBefore && !WritePid())
+		printf("[logs] pid.txt can't be written (errno %d): this session isn't reported\n", errno);
 	if (!elevated)
 		Fail("not elevated: no ELF loader answered. Run your jailbreak first, then open PS5SXP again.");
 	// Handlers can be lost with the change of credentials.
